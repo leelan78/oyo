@@ -893,6 +893,7 @@ body.mode-wide #bnav,
 // ================= OPTIONAL FIREBASE CONFIG =================
 // For real multi-device cloud sync & live chat, paste your Firebase web config below:
 // e.g. const FB_CONFIG = { apiKey: '...', authDomain: '...', projectId: '...', appId: '...' };
+const ADMIN_UID = 'PASTE_ADMIN_UID';
 const FB_CONFIG = null;
 // Replace null with your config, e.g.
 // { apiKey:'...', authDomain:'xxx.firebaseapp.com', projectId:'xxx', appId:'...' }
@@ -1406,12 +1407,14 @@ function setShopSettings(shopId, patch){
   const merged = { ...getShopSettings(shopId), ...patch };
   lsSet(sk(shopId,'settings'), JSON.stringify(merged));
   if(usingDb && db){ try{ db.collection('shop_settings').doc(shopId).set(merged); }catch(e){} }
+  fbQueue(shopId);
   if(activeShop && activeShop.id === shopId){ S = merged; applyShopTheme(S); }
   return merged;
 }
 function getShopDrugs(shopId){ return jget(sk(shopId,'drugs'), []); }
 function setShopDrugs(shopId, list){
   lsSet(sk(shopId,'drugs'), JSON.stringify(list));
+  fbQueue(shopId);
   if(activeShop && activeShop.id === shopId) drugs = list;
 }
 function getShopOrders(shopId){ return jget(sk(shopId,'orders'), []); }
@@ -1552,6 +1555,7 @@ function saveShopLocal(){
   lsSet(sk(activeShop.id,'drugs'), JSON.stringify(drugs));
   lsSet(sk(activeShop.id,'orders'), JSON.stringify(orders));
   lsSet(sk(activeShop.id,'status'), JSON.stringify(statusMap));
+  if(isOwnerAuthed()) fbQueue(activeShop.id);
 }
 function saveCart(){
   if(!activeShop) return;
@@ -1572,12 +1576,11 @@ async function fbInit(){
     for(const m of ['app','auth','firestore']) await new Promise((ok,no)=>{ const e=document.createElement('script'); e.src=`https://www.gstatic.com/firebasejs/10.12.2/firebase-${m}-compat.js`; e.onload=ok; e.onerror=no; document.head.appendChild(e); });
     firebase.initializeApp(FB_CONFIG); fdb=firebase.firestore(); fauth=firebase.auth();
     const user=await new Promise(ok=>{ const off=fauth.onAuthStateChanged(u=>{ off(); ok(u); }); });
-    if(user) return; // admin device: keep local edits until published
     const snap=await fdb.collection('catalog').get();
     if(snap.empty) return;
     shops=snap.docs.map(d=>{ const x=d.data(), old=shops.find(y=>y.id===d.id)||{};
       lsSet(sk(d.id,'settings'), JSON.stringify(x.settings)); lsSet(sk(d.id,'drugs'), JSON.stringify(x.drugs));
-      return { ...old, ...x.shop }; });
+      return { ...old, ...x.shop, accountEmail:x.ownerEmail, ownerEmail:x.ownerEmail, passHash:old.passHash||'cloud' }; });
     lsSet(PK.shops, JSON.stringify(shops));
   }catch(e){ console.error(e); toast('Cloud unavailable — showing saved data'); }
 }
@@ -1591,27 +1594,36 @@ async function fbSignIn(){
   try{ await fauth.signInWithEmailAndPassword($('fbEmail').value.trim(), $('fbPass').value); toast('Cloud signed in'); }
   catch(e){ toast('Cloud sign-in failed'); }
 }
+const fbTimers={};
+const fbAdmin=()=>fauth&&fauth.currentUser&&fauth.currentUser.uid===ADMIN_UID;
+function fbQueue(id){ if(!fdb||!fauth.currentUser) return; clearTimeout(fbTimers[id]); fbTimers[id]=setTimeout(()=>fbSave(id).catch(e=>{ console.error(e); toast('Not saved online. Check your login or image sizes.'); }),800); }
+async function fbSave(id){
+  const sh=shops.find(x=>x.id===id); if(!sh) return;
+  const ref=fdb.collection('catalog').doc(id), old=await ref.get();
+  const pick=({id,slug,name,status,bizType,features,lockedReason,allowPreviewWhileLocked})=>JSON.parse(JSON.stringify({id,slug,name,status,bizType,features,lockedReason,allowPreviewWhileLocked}));
+  const shop=pick(sh);
+  if(old.exists && !fbAdmin()){ const c=old.data().shop; ['status','features','lockedReason','allowPreviewWhileLocked'].forEach(k=>{ if(k in c) shop[k]=c[k]; else delete shop[k]; }); }
+  const ownerEmail=String(sh.accountEmail||sh.ownerEmail||'').toLowerCase();
+  await ref.set({ shop, ownerEmail, settings:getShopSettings(id), drugs:getShopDrugs(id) });
+}
 async function fbPublish(){
-  if(!fauth||!fauth.currentUser) return toast('Sign in to the cloud first');
+  if(!fbAdmin()) return toast('Sign in as the admin first');
   try{
-    const col=fdb.collection('catalog'), keep=shops.filter(s=>s.status!=='archived');
-    for(const {id,slug,name,status,bizType,features,lockedReason,allowPreviewWhileLocked} of keep){
-      const shop=JSON.parse(JSON.stringify({id,slug,name,status,bizType,features,lockedReason,allowPreviewWhileLocked}));
-      await col.doc(id).set({ shop, settings:getShopSettings(id), drugs:getShopDrugs(id) });
-    }
-    for(const d of (await col.get()).docs) if(!keep.some(s=>s.id===d.id)) await d.ref.delete();
+    const keep=shops.filter(s=>s.status!=='archived');
+    for(const s of keep) await fbSave(s.id);
+    for(const d of (await fdb.collection('catalog').get()).docs) if(!keep.some(s=>s.id===d.id)) await d.ref.delete();
     toast('Catalog published');
-  }catch(e){ console.error(e); toast('Publish failed: check rules, or use smaller images'); }
+  }catch(e){ console.error(e); toast('Publish failed: check rules and image sizes'); }
 }
 async function fbPullOrders(){
-  if(!fauth||!fauth.currentUser) return toast('Sign in to the cloud first');
+  if(!fauth||!fauth.currentUser) return;
   try{
-    let n=0;
-    for(const d of (await fdb.collection('orders').get()).docs){
+    let n=0, q=fdb.collection('orders'); if(!fbAdmin()) q=q.where('shopId','==',activeShop.id);
+    for(const d of (await q.get()).docs){
       const {shopId,...o}=d.data(), list=getShopOrders(shopId);
       if(!list.some(x=>x.id===o.id)){ list.unshift(o); setShopOrders(shopId,list); n++; }
     }
-    toast(n+' new order(s)'); render();
+    if(n){ toast(n+' new order(s)'); render(); }
   }catch(e){ toast('Could not fetch orders'); }
 }
 
@@ -1806,8 +1818,6 @@ function renderLockedStorefront(shop){
     </div>` : ''}
     <div class="divider"></div>
     <div style="display:flex;flex-direction:column;gap:8px;">
-      <button class="soft block sm" onclick="go('owner')">Are you the shop owner? Sign in</button>
-      <button class="ghost block sm" onclick="go('directory')">Browse active shops</button>
     </div>
   </div></div>`;
 }
@@ -1914,7 +1924,7 @@ VIEWS.home = () => {
     
     <div class="homehead">
       <div class="top">
-        <div class="logo" onclick="logoTap()">${shopLogoMark(S,40)}<div><b>${esc(S.storeName)}</b><small>${esc(bizOf(activeShop))} · ${esc(S.tagline||'Shop & Delivery')}</small></div></div>
+        <div class="logo" onclick="go('home')">${shopLogoMark(S,40)}<div><b>${esc(S.storeName)}</b><small>${esc(bizOf(activeShop))} · ${esc(S.tagline||'Shop & Delivery')}</small></div></div>
         <div class="row-wrap">${cartBtn()}</div>
       </div>
       <div class="searchpill" onclick="go('search',{focus:1})"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg>Search products, brands, or categories…</div>
@@ -1935,9 +1945,6 @@ VIEWS.home = () => {
       <div>${esc(S.footerNote || (S.storeName+' · fast delivery'))}</div>
       <div class="store-foot-links">
         <a onclick="go('landing')">OYO Home</a>
-        <a onclick="go('owner')">Owner Login</a>
-        <a onclick="go('directory')">All Shops</a>
-        <a onclick="go('superadmin')">Platform Admin</a>
       </div>
     </div>
   </div>`;
@@ -2203,9 +2210,6 @@ VIEWS.account = () => {
     ${S.phone?`<a class="menu" style="text-decoration:none;color:inherit;" href="tel:${esc(S.phone)}">Call shop <span>${esc(S.phone)}</span></a>`:''}
     ${S.whatsapp?`<a class="menu" style="text-decoration:none;color:inherit;" target="_blank" rel="noopener" href="https://wa.me/${waNumber(S.whatsapp)}">Chat on WhatsApp ${chev}</a>`:''}
     <div class="menu" onclick="go('pharmacies')">Locations &amp; opening hours ${chev}</div>
-    <div class="menu" onclick="go('owner')">Shop Owner Login / Studio ${chev}</div>
-    <div class="menu" onclick="go('directory')">Switch / Browse Partner Shops ${chev}</div>
-    <div class="menu" onclick="go('superadmin')">Platform Super Admin Console ${chev}</div>
   </div>`;
 };
 function saveProfile(){ profile={ name:$('aName').value.trim(), phone:$('aPhone').value.trim(), address:$('aAddr').value.trim() }; lsSet(sk(activeShop.id,'profile'),JSON.stringify(profile)); toast('Details saved'); }
@@ -2251,7 +2255,7 @@ async function submitOwnerLogin(){
 }
 
 VIEWS.owner = () => {
-  if(!isOwnerAuthed()) return renderOwnerLogin();
+  if(!isOwnerAuthed()){ if(fdb){ authMode='login'; return myAccount()?VIEWS.stores():VIEWS.landing(); } return renderOwnerLogin(); }
   if(!activeShop) return renderOwnerLogin();
   if(isShopLocked(activeShop) && !(ownerSession && ownerSession.impersonating)){
     return renderOwnerLocked(activeShop);
@@ -3324,8 +3328,6 @@ VIEWS.landing = () => {
         ${oyoBrandLockup('')}
         <div class="oyo-footer-links">
           <a onclick="openDemoStore('gakmed')">Live Demo</a>
-          <a onclick="go('owner')">Owner Login</a>
-          <a onclick="go('superadmin')">Admin Console</a>
         </div>
         <span>© ${new Date().getFullYear()} ${esc(P.platformName)}. Built for independent commerce.</span>
       </div>
@@ -3336,7 +3338,14 @@ async function submitAccount(){
   const email=$('aEmail').value.trim().toLowerCase(), pass=$('aPass').value, name=authMode==='signup'?$('aName').value.trim():'';
   if(!/^\S+@\S+\.\S+$/.test(email) || pass.length<6 || (authMode==='signup' && !name)){ toast('Enter your name, a valid email and a 6+ character password'); return; }
   P.accounts = P.accounts||[];
-  const hash = await sha256('oyo:'+email+':'+pass), a = P.accounts.find(x=>x.email===email);
+  const hash = await sha256('oyo:'+email+':'+pass);
+  let a = P.accounts.find(x=>x.email===email);
+  if(fauth){
+    try{ await fauth[authMode==='signup'?'createUserWithEmailAndPassword':'signInWithEmailAndPassword'](email,pass); }
+    catch(e){ toast(authMode==='signup'?'Could not sign up. That email may be taken.':'Wrong email or password'); return; }
+    if(!a){ a={email,name:name||email.split('@')[0],hash,photo:''}; P.accounts.push(a); } else a.hash=hash;
+    savePlatform(); lsSet('gkmt_acct', email); go('stores'); return;
+  }
   if(authMode==='signup'){ if(a){ toast('That email already has an account. Log in.'); return; } P.accounts.push({email,name,hash,photo:''}); savePlatform(); }
   else if(!a || a.hash!==hash){ toast('Wrong email or password'); return; }
   lsSet('gkmt_acct', email); go('stores');
@@ -3350,7 +3359,7 @@ VIEWS.stores = () => {
       ${oyoBrandLockup('Workspace')}
       <div class="oyo-nav-actions">
         ${themeToggleBtn()}
-        <button class="ghost oyo-nav-cta" onclick="lsDel('gkmt_acct');go('landing')">${uiSvg.logout} Log out</button>
+        <button class="ghost oyo-nav-cta" onclick="if(fauth)fauth.signOut();ownerSignOut();lsDel('gkmt_acct');go('landing')">${uiSvg.logout} Log out</button>
       </div>
     </header>
     <main class="oyo-stores-wrap">
@@ -3443,7 +3452,7 @@ async function createMyStore(){
 function openMyStore(id){
   const a=myAccount(), sh=shops.find(x=>x.id===id); if(!a || !sh || sh.accountEmail!==a.email) return;
   loadShopContext(sh); persistOwnerSession({ shopId:sh.id, slug:sh.slug, passHash:sh.passHash, impersonating:false }, true);
-  ownerTab='overview'; go('owner');
+  ownerTab='overview'; go('owner'); fbPullOrders();
 }
 function pickImage(e, kind){
   const f=e.target.files[0]; if(!f) return;
