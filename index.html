@@ -906,6 +906,8 @@ const FB_CONFIG = {
   messagingSenderId: "435791910406",
   appId: "1:435791910406:web:9b4b124210b5076b67d587"
 };
+// Replace null with your config, e.g.
+// { apiKey:'...', authDomain:'xxx.firebaseapp.com', projectId:'xxx', appId:'...' }
 
 // ================= EMBEDDED BESPOKE EDITORIAL MEDIA =================
 const OYO_MEDIA = {
@@ -1655,7 +1657,7 @@ async function initApp(){
 
   try{ if(window.claude && claude.use){ db = await claude.use('db'); assetsCap = await claude.use('assets'); } }catch(e){}
   await seedIfEmpty();
-  await fbInit();
+  await Promise.race([fbInit(), new Promise(r=>setTimeout(r,5000))]);
 
   // Restore auth sessions cleanly
   const sTok = ssGet(PK.superSess) || lsGet(PK.superSess);
@@ -2290,7 +2292,876 @@ function renderOwnerLogin(){
   const defaultSlug = activeShop ? activeShop.slug : '';
   return `<div class="gate-split-wrap">
     <div class="gate-split-media">
-      <div class="slideshow">${[['heroStudio','Your brand, front and centre'],['bannerGakmed','Pharmacy storefront'],['bannerKorlecare','Wellness storefront'],['showcase','Fashion and lifestyle']].map(([k,t],i)=>`<figure style="animation-delay:${i*4}s"><img src="${OYO_MEDIA[k]}" alt="${t}"><figcaption>${t}</figcaption></figure>`).join('')}</div>
+      <img src="${OYO_MEDIA.heroStudio}" alt="Curated sunlit boutique interior">
+      <div class="gate-split-quote">
+        <div class="oyo-eyebrow" style="color:#dfb95a;margin-bottom:12px;"><span class="oyo-eyebrow-line"></span>OYO Owner Studio</div>
+        <h2>Every detail of your store, calmly in one place.</h2>
+        <p>Manage orders, update stock, tailor your storefront theme, and share your link directly with customers.</p>
+      </div>
+    </div>
+    <div class="gate-split-panel">
+      <div style="width:100%;max-width:420px;display:flex;align-items:center;justify-content:space-between;margin-bottom:20px;">
+        ${oyoBrandLockup('Owner Portal')}
+        ${themeToggleBtn()}
+      </div>
+      <div class="gate-split-card">
+        <h1 style="font-family:var(--font-head);font-size:28px;margin:0 0 6px;letter-spacing:-.02em;">Sign in to your store</h1>
+        <p class="small" style="margin:0 0 20px;">Enter your shop URL ID and owner passcode to open your studio.</p>
+        <label style="margin-top:0;">Shop URL ID (slug)</label>
+        <div class="gate-light-input">
+          <span class="lead-ic">${uiSvg.slug}</span>
+          <input id="olSlug" value="${esc(defaultSlug)}" placeholder="e.g. gakmed" autocapitalize="none" onkeydown="if(event.key==='Enter')submitOwnerLogin()">
+        </div>
+        <label>Owner Passcode</label>
+        <div class="gate-light-input">
+          <span class="lead-ic">${uiSvg.key}</span>
+          <input id="olPass" type="password" placeholder="Enter your passcode" onkeydown="if(event.key==='Enter')submitOwnerLogin()">
+          <button type="button" class="oyo-pw-toggle" onclick="togglePw('olPass',this)" aria-label="Show password">${uiSvg.eye}</button>
+        </div>
+        <label class="check" style="margin-top:14px;"><input type="checkbox" id="olRem" checked> Stay signed in on this device</label>
+        <button class="block" style="margin-top:18px;border-radius:999px;padding:13px 18px;" onclick="submitOwnerLogin()">Open Owner Studio ${uiSvg.arrowRight}</button>
+        <div class="divider"></div>
+        <div class="row-wrap" style="justify-content:space-between;">
+          <button class="ghost sm" onclick="go('landing')">← Home</button>
+          <button class="ghost sm" onclick="go('home')">Preview Store</button>
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderOwnerLocked(shop){
+  const plan = P.plans.find(x=>x.id===shop.planId);
+  const myPays = payments.filter(p=>p.shopId===shop.id).sort((a,b)=>b.createdAt-a.createdAt);
+  const pending = myPays.find(p=>p.status==='pending');
+  return `<div class="gate-wrap"><div class="gate-card wide">
+    <div class="gate-icon ${shop.status==='pending_payment'?'warn':'danger'}">${IC('lock',30)}</div>
+    <h1>Store Locked — Payment Required</h1>
+    <div style="text-align:center;margin-bottom:12px;"><span class="status ${esc(shop.status)}"><span class="status-dot"></span>${esc(statusLabel(shop.status))}</span></div>
+    <p class="gate-sub">${esc(shop.lockedReason || P.lockDefaultMessage)}</p>
+
+    <div class="pay-box">
+      <div class="kv"><span>Store</span><b>${esc(shop.name)} (#shop-${esc(shop.slug)})</b></div>
+      <div class="kv"><span>Plan</span><b>${esc(plan?plan.name:shop.planId)} · ${esc(shop.billingCycle)}</b></div>
+      <div class="kv"><span>Amount Due</span><b style="color:var(--brand-dark);font-size:16px;">${pMoney(shop.fee)}</b></div>
+      <div class="kv"><span>Due Date</span><b>${fmtDate(shop.nextDueDate)}</b></div>
+    </div>
+
+    <div class="pay-box">
+      <b style="display:block;margin-bottom:6px;">How to pay ${esc(P.platformName)}</b>
+      ${P.momoMtn?`<div>MTN MoMo: <b class="mono">${esc(P.momoMtn)}</b></div>`:''}
+      ${P.momoTel?`<div>Telecel Cash: <b class="mono">${esc(P.momoTel)}</b></div>`:''}
+      ${P.momoAt?`<div>AirtelTigo: <b class="mono">${esc(P.momoAt)}</b></div>`:''}
+      ${P.momoName?`<div class="small">Account Name: <b>${esc(P.momoName)}</b></div>`:''}
+      ${P.bankDetails?`<div class="small" style="margin-top:6px;white-space:pre-line;">${esc(P.bankDetails)}</div>`:''}
+    </div>
+
+    ${pending?`<div class="notice warn"><b>Payment proof pending review:</b> ${pMoney(pending.amount)} via ${esc(pending.method)} · Ref <b class="mono">${esc(pending.reference)}</b> (${fmtDateTime(pending.createdAt)}). The admin will unlock your store once confirmed.</div>`:''}
+
+    <div class="panel-card" style="margin-top:14px;">
+      <b style="font-size:15px;">Submit Payment Confirmation</b>
+      <div class="grid2">
+        <div><label>Payment method</label><select id="opMethod">${PAY_METHODS.map(m=>`<option>${esc(m)}</option>`).join('')}</select></div>
+        <div><label>Amount paid (${esc(P.currency)})</label><input id="opAmt" type="number" step="0.01" value="${Number(shop.fee||0)}"></div>
+        <div><label>Transaction / Reference ID</label><input id="opRef" placeholder="e.g. MOMO-123456"></div>
+        <div><label>Sender phone / account</label><input id="opPhone" value="${esc(shop.ownerPhone||'')}"></div>
+      </div>
+      <label>Note (optional)</label><input id="opNote" placeholder="Paid for monthly activation">
+      <button class="block" style="margin-top:14px;" onclick="submitOwnerPaymentProof()">Submit Payment Proof for Verification</button>
+    </div>
+
+    ${myPays.length?`<div style="margin-top:16px;"><b class="small">Your payment history</b>
+      ${myPays.slice(0,5).map(p=>`<div class="kv"><span>${esc(p.method)} · ${esc(p.reference)} · ${fmtDate(p.createdAt)}</span><span class="status ${esc(p.status)}">${pMoney(p.amount)} · ${esc(p.status)}</span></div>`).join('')}
+    </div>`:''}
+
+    <div class="row-wrap" style="justify-content:center;margin-top:18px;">
+      ${P.platformWhatsapp?`<a class="btn sm" target="_blank" rel="noopener" href="https://wa.me/${waNumber(P.platformWhatsapp)}?text=${encodeURIComponent('Hello '+P.platformName+', I have paid for my shop '+shop.name+' ('+shop.slug+'). Please verify and unlock.')}">Notify Admin on WhatsApp</a>`:''}
+      <button class="ghost sm" onclick="go('home')">View Locked Storefront</button>
+      <button class="ghost sm" onclick="ownerSignOut()">Sign Out</button>
+    </div>
+  </div></div>`;
+}
+function submitOwnerPaymentProof(){
+  if(!activeShop) return;
+  const method=$('opMethod').value, amount=parseFloat($('opAmt').value), reference=$('opRef').value.trim(), payerNumber=$('opPhone').value.trim(), note=$('opNote').value.trim();
+  if(!reference || isNaN(amount) || amount<=0){ toast('Enter payment reference and valid amount'); return; }
+  const pay = {
+    id:uid(), shopId:activeShop.id, shopSlug:activeShop.slug, shopName:activeShop.name,
+    amount, method, reference, payerNumber, note,
+    periodDays:BILLING_DAYS[activeShop.billingCycle]||30,
+    status:'pending', submittedBy:'owner', createdAt:Date.now(), reviewedAt:null
+  };
+  payments.unshift(pay);
+  logAudit('Owner ('+activeShop.slug+')', 'payment_submitted', activeShop.name, `${method} ref ${reference} (${pMoney(amount)})`);
+  savePlatform();
+  toast('Payment proof submitted — awaiting admin approval');
+  render();
+}
+
+function renderOwnerStudio(shop){
+  const plan = P.plans.find(x=>x.id===shop.planId) || { name:shop.planId };
+  const openOrders = orders.filter(o=>['pending','confirmed','out for delivery'].includes(o.status||'pending')).length;
+  const dLeft = daysUntil(shop.nextDueDate);
+  const tabs = [
+    ['overview',  navSvg.grid,    'Overview'],
+    ['orders',    navSvg.bag,     `Orders${openOrders?`<span class="pill-ct">${openOrders}</span>`:''}`],
+    ['products',  navSvg.box,     'Products'],
+    ['customize', navSvg.palette, 'Design'],
+    ['settings',  navSvg.sliders, 'Settings'],
+    ['billing',   navSvg.wallet,  'Billing']
+  ];
+  let body = '';
+  if(ownerTab==='overview') body = ownerOverviewHTML(shop, plan, dLeft);
+  else if(ownerTab==='orders') body = ownerOrdersHTML();
+  else if(ownerTab==='products') body = ownerProductsHTML(shop);
+  else if(ownerTab==='customize') body = ownerCustomizeHTML(shop);
+  else if(ownerTab==='settings') body = ownerSettingsHTML(shop);
+  else if(ownerTab==='billing') body = ownerBillingHTML(shop, plan, dLeft);
+
+  return `<div class="console-shell">
+    <aside class="console-side">
+      <div class="console-brand">
+        <div class="console-brand-id">${shopLogoMark(S,38)}<div style="min-width:0;"><b>${esc(S.storeName||shop.name)}</b><small>${esc(plan.name)} Plan · Owner</small></div></div>
+        <button class="ghost xs" onclick="go('home')" title="View Store">Store</button>
+      </div>
+      <nav class="console-nav">
+        ${tabs.map(([id,ic,lbl])=>`<button class="${ownerTab===id?'active':''}" onclick="ownerTab='${id}';render()">${ic}<span>${lbl}</span></button>`).join('')}
+      </nav>
+      <div class="console-side-foot">
+        <button class="soft sm block" onclick="go('home')">Preview Live Store</button>
+        <button class="ghost sm block" onclick="copyText(shopUrl('${esc(shop.slug)}'),'Storefront link copied')">Copy Store Link</button>
+        <button class="danger block" onclick="ownerSignOut()">Sign Out</button>
+      </div>
+    </aside>
+    <main class="console-main">${body}</main>
+  </div>`;
+}
+
+function themePanel(){
+  return `<div class="panel-card"><h3>Front page</h3><label>Announcement bar</label><input id="thAnn" value="${esc(S.announcement||'')}" placeholder="Free delivery this week">
+  <label>Hero headline</label><input id="thHero" value="${esc(S.heroTitle||'')}" placeholder="New arrivals are here">
+  <div class="row-wrap"><button class="sm" onclick="saveFront()">Save</button><label class="btn sm">Upload hero image<input type="file" accept="image/*" hidden onchange="pickImage(event,'hero')"></label>
+  <button class="ghost sm" onclick="saveSettings({heroImage:''}).then(render)">Remove image</button><button class="ghost sm" onclick="switchToShop(activeShop.slug)">Preview store</button></div></div>`;
+}
+async function saveFront(){ await saveSettings({announcement:$('thAnn').value.trim(), heroTitle:$('thHero').value.trim()}); render(); toast('Front page saved'); }
+function setupGuide(){
+  const steps=[['Add your logo',S.logoUrl,'settings'],['Add your first product',drugs.length,'products'],['Add your shop location',lines(S.pharmacies).some(l=>(l.split('|')[1]||'').trim()),'settings'],['Add a phone number',S.phone,'settings']];
+  const done=steps.filter(x=>x[1]).length;
+  if(done===steps.length) return '';
+  return `<div class="panel-card"><h3>Set up your store · ${done}/${steps.length}</h3><progress max="${steps.length}" value="${done}" style="width:100%;accent-color:var(--brand)"></progress>${steps.map(([t,ok,tab])=>`<div class="menu" onclick="ownerTab='${tab==='settings'&&(t.includes('logo'))?'customize':tab}';render()">${ok?'✓':'○'} ${t}</div>`).join('')}</div>`;
+}
+
+function ownerOverviewHTML(shop, plan, dLeft){
+  const today = new Date().toDateString();
+  const open = orders.filter(o=>['pending','confirmed','out for delivery'].includes(o.status||'pending')).length;
+  const oToday = orders.filter(o=>new Date(o.createdAt).toDateString()===today && o.status!=='cancelled').length;
+  const rev = orders.filter(o=>o.status==='fulfilled').reduce((a,o)=>a+Number(o.total||0),0);
+  const low = drugs.filter(d=>d.stock<=S.lowStock).length;
+  const maxP = (shop.features && shop.features.maxProducts) || 40;
+  const pct = Math.min(100, Math.round(drugs.length / maxP * 100));
+  const url = shopUrl(shop.slug);
+  return `${setupGuide()}<div class="console-head">
+      <div><h1>Welcome, ${esc(shop.ownerName||'Owner')}</h1><p>Managing <b>${esc(S.storeName)}</b> · <span class="mono">#shop-${esc(shop.slug)}</span></p></div>
+      <div class="row-wrap">
+        <span class="status ${esc(shop.status)}"><span class="status-dot"></span>${esc(statusLabel(shop.status))}</span>
+        <button class="sm" onclick="ownerTab='products';render();openDrugModal()">+ Add Product</button>
+      </div>
+    </div>
+    ${isShopLocked(shop)?`<div class="notice"><b>This shop is currently ${esc(statusLabel(shop.status))}.</b> Customers cannot order while locked. You are viewing this studio as Super Admin. <button class="xs ok-btn" style="margin-left:8px;" onclick="toggleShopLock('${esc(shop.id)}')">Unlock Shop</button></div>`:''}
+    ${!isShopLocked(shop) && dLeft!==null && dLeft<=7 && shop.fee>0?`<div class="notice warn"><b>Renewal reminder:</b> Your ${esc(plan.name)} plan (${pMoney(shop.fee)}) is due in <b>${Math.max(0,dLeft)} day(s)</b> (${fmtDate(shop.nextDueDate)}). <button class="xs warn-btn" style="margin-left:8px;" onclick="ownerTab='billing';render()">View Billing</button></div>`:''}
+    <div class="stats" style="margin-top:14px;">
+      <div class="stat accent"><span>Open Orders</span><b>${open}</b><div class="sub">${oToday} received today</div></div>
+      <div class="stat"><span>Fulfilled Sales</span><b>${money(rev)}</b><div class="sub">${orders.length} total orders</div></div>
+      <div class="stat"><span>Products</span><b>${drugs.length} / ${maxP}</b><div class="sub">${low} low / out of stock</div></div>
+      <div class="stat"><span>Plan Renewal</span><b>${shop.fee>0?(dLeft>0?dLeft+'d':'Due'):'Free'}</b><div class="sub">${fmtDate(shop.nextDueDate)}</div></div>
+    </div>
+    <div class="split-2" style="margin-top:18px;">
+      <div class="panel-card">
+        <b style="font-size:16px;">Share your storefront</b>
+        <p class="small" style="margin:4px 0 10px;">Send this direct link to your customers on WhatsApp, Instagram, or flyers.</p>
+        <div class="copy-row"><code class="mono">${esc(url)}</code><button class="xs" onclick="copyText('${esc(url)}','Store link copied')">Copy</button></div>
+        <div class="row-wrap" style="margin-top:12px;">
+          <a class="btn sm" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent('Shop online at '+S.storeName+': '+url)}">Share on WhatsApp</a>
+          <button class="soft sm" onclick="ownerTab='customize';render()">Customize Theme</button>
+          <button class="ghost sm" onclick="go('home')">Preview Live Store</button>
+        </div>
+      </div>
+      <div class="panel-card">
+        <b style="font-size:16px;">Catalog Usage (${esc(plan.name)})</b>
+        <div class="small" style="margin-top:6px;">${drugs.length} of ${maxP} allowed products used (${pct}%)</div>
+        <div class="progress ${pct>=90?'danger':''}"><i style="width:${pct}%"></i></div>
+        <div class="divider"></div>
+        <div class="row small"><span>Store status</span><b>${S.acceptingOrders?'Open for orders':'Paused / Closed'}</b></div>
+        <div class="row small" style="margin-top:6px;"><span>Theme color</span><span class="row-wrap"><i style="width:12px;height:12px;border-radius:50%;background:${esc(S.brandColor)};display:inline-block;"></i><b class="mono">${esc(S.brandColor)}</b></span></div>
+      </div>
+    </div>`;
+}
+
+function ownerOrdersHTML(){
+  const q = ownerOrderSearch.toLowerCase().trim();
+  const l = orders.filter(o=>{
+    const s=o.status||'pending';
+    const matchF = ownerOrderFilter==='all' || (ownerOrderFilter==='open' ? ['pending','confirmed','out for delivery'].includes(s) : s===ownerOrderFilter);
+    const matchQ = !q || [o.ref,o.name,o.phone,o.address].join(' ').toLowerCase().includes(q);
+    return matchF && matchQ;
+  });
+  return `<div class="console-head">
+      <div><h1>Orders</h1><p>Confirm, dispatch, and track customer orders for ${esc(S.storeName)}.</p></div>
+      <button class="ghost sm" onclick="exportShopOrders()">Export CSV</button>
+    </div>
+    <div class="panel-card">
+      <div class="grid2" style="margin-bottom:14px;">
+        <input id="ownerOrderSearchIn" style="margin:0;" placeholder="Search by name, ref, or phone..." value="${esc(ownerOrderSearch)}" oninput="ownerOrderSearch=this.value;render()">
+        <select style="margin:0;" onchange="ownerOrderFilter=this.value;render()">
+          ${[['open','Open orders'],['all','All orders'],['pending','Pending'],['confirmed','Confirmed'],['out for delivery','Out for delivery'],['fulfilled','Fulfilled'],['cancelled','Cancelled']].map(([v,lbl])=>`<option value="${v}" ${ownerOrderFilter===v?'selected':''}>${lbl}</option>`).join('')}
+        </select>
+      </div>
+      ${l.length?l.map(o=>{
+        const s=o.status||'pending'; const btns=[];
+        if(s==='pending') btns.push(`<button class="sm" onclick="setOrderStatus('${esc(o.id)}','confirmed')">Confirm</button>`);
+        if(s==='confirmed') btns.push(`<button class="sm" onclick="setOrderStatus('${esc(o.id)}','out for delivery')">Out for delivery</button>`);
+        if(s==='out for delivery') btns.push(`<button class="sm ok-btn" onclick="setOrderStatus('${esc(o.id)}','fulfilled')">Mark fulfilled</button>`);
+        if(['pending','confirmed','out for delivery'].includes(s)) btns.push(`<button class="danger" onclick="setOrderStatus('${esc(o.id)}','cancelled')">Cancel</button>`);
+        return `<div style="padding:14px 0;border-bottom:1px solid var(--border);">
+          <div class="row"><div><b>${esc(o.name)}</b> <span class="small mono">${esc(o.ref||'')}</span></div><span class="status ${esc(s)}">${esc(s)}</span></div>
+          <div class="small" style="margin-top:4px;">${esc(o.phone)} · <a href="tel:${esc(o.phone)}">Call</a> · <a target="_blank" rel="noopener" href="https://wa.me/${waNumber(o.phone)}?text=${encodeURIComponent('Hello '+o.name+', regarding your order '+o.ref+' from '+S.storeName)}">WhatsApp</a> · ${esc(o.address)}${(o.lat&&o.lng)?` · <a href="https://maps.google.com/?q=${o.lat},${o.lng}" target="_blank" rel="noopener">Map</a>`:''}</div>
+          <div class="small" style="margin-top:4px;">${(o.items||[]).map(i=>`${i.qty}× ${esc(i.name)}${i.rx?' (Rx)':''}`).join(', ')}</div>
+          <div class="small" style="margin-top:4px;">Total <b>${money(o.total)}</b> (Subtotal ${money(o.subtotal)}, Delivery ${money(o.deliveryFee||0)}) · ${esc(o.payment||'')}</div>
+          ${o.rx?'<div class="small" style="color:var(--danger);font-weight:700;margin-top:4px;">Prescription item — verify Rx before delivery.</div>':''}
+          ${o.note?`<div class="small" style="margin-top:4px;">Note: ${esc(o.note)}</div>`:''}
+          <div class="row" style="margin-top:10px;"><span class="small">${fmtDateTime(o.createdAt)}</span><div class="row-wrap">${btns.join('')}</div></div>
+        </div>`;
+      }).join(''):'<div class="small" style="padding:26px 0;text-align:center;">No orders match this filter.</div>'}
+    </div>`;
+}
+async function setOrderStatus(id, status){
+  const o=orders.find(x=>x.id===id); if(!o) return;
+  if(status==='cancelled' && !await ask('Cancel this order?')) return;
+  if(status==='confirmed' && !o.stockDeducted){
+    (o.items||[]).forEach(i=>{ const d=drugs.find(x=>x.id===i.drugId); if(d) d.stock=Math.max(0,d.stock-i.qty); });
+    o.stockDeducted=true;
+  }
+  if(status==='cancelled' && o.stockDeducted){
+    (o.items||[]).forEach(i=>{ const d=drugs.find(x=>x.id===i.drugId); if(d) d.stock+=i.qty; });
+    o.stockDeducted=false;
+  }
+  o.status=status;
+  statusMap[id]={ status, ref:o.ref, updatedAt:Date.now() };
+  saveShopLocal(); toast('Order marked '+status); render();
+}
+function exportShopOrders(){
+  const rows=[['Ref','Date','Name','Phone','Address','Items','Subtotal','Promo','Discount','Delivery','Total','Payment','Status']];
+  orders.forEach(o=>rows.push([o.ref,new Date(o.createdAt).toISOString(),o.name,o.phone,o.address,(o.items||[]).map(i=>i.qty+'x '+i.name).join('; '),o.subtotal,o.promo,o.discount,o.deliveryFee,o.total,o.payment,o.status]));
+  csvDownload(rows, `${activeShop.slug}-orders.csv`);
+}
+
+function ownerProductsHTML(shop){
+  const maxP = (shop.features && shop.features.maxProducts) || 40;
+  const q = ownerProdSearch.toLowerCase().trim();
+  const list = drugs.filter(d=>(!ownerProdCat || d.category===ownerProdCat) && (!q || [d.name,d.brand,d.category].join(' ').toLowerCase().includes(q)));
+  return `<div class="console-head">
+      <div><h1>Products &amp; Inventory</h1><p>${drugs.length} / ${maxP} products used on your plan.</p></div>
+      <button class="sm" onclick="openDrugModal()">+ Add Product</button>
+    </div>
+    <div class="panel-card">
+      <div class="grid2" style="margin-bottom:14px;">
+        <input id="ownerProdSearchIn" style="margin:0;" placeholder="Search products..." value="${esc(ownerProdSearch)}" oninput="ownerProdSearch=this.value;render()">
+        <select style="margin:0;" onchange="ownerProdCat=this.value;render()">
+          <option value="">All categories</option>
+          ${cats().map(c=>`<option ${ownerProdCat===c?'selected':''}>${esc(c)}</option>`).join('')}
+        </select>
+      </div>
+      ${list.length?list.map(d=>`<div style="padding:14px 0;border-bottom:1px solid var(--border);">
+        <div class="row">
+          <div style="display:flex;gap:12px;align-items:center;min-width:0;">
+            <img src="${img(d)}" style="width:48px;height:48px;object-fit:contain;border-radius:10px;background:var(--surface-2);border:1px solid var(--border);flex-shrink:0;">
+            <div style="min-width:0;"><b>${esc(d.name)}</b> ${d.stock<=S.lowStock?`<span class="status bad">${d.stock<=0?'Out':'Low'}</span>`:''} ${isRx(d)?'<span class="rxtag">Rx</span>':''}
+            <div class="small">${esc(d.brand||'')} · ${esc(d.category||'')} · ${esc(d.unit||'1 pack')}</div></div>
+          </div>
+          <div class="row-wrap">
+            <button class="ghost xs" onclick="openDrugModal('${esc(d.id)}')">Edit</button>
+            <button class="ghost xs" onclick="duplicateDrug('${esc(d.id)}')">Duplicate</button>
+            <button class="danger xs" onclick="removeDrug('${esc(d.id)}')">Delete</button>
+          </div>
+        </div>
+        <div class="row-wrap" style="margin-top:10px;align-items:flex-end;">
+          <div style="width:94px;"><label style="margin:0;font-size:11px;">Price (${esc(S.currency)})</label><input id="qp_${esc(d.id)}" type="number" step="0.01" min="0" value="${d.price}" style="padding:8px;margin-top:4px;"></div>
+          <div style="width:94px;"><label style="margin:0;font-size:11px;">Old price</label><input id="qo_${esc(d.id)}" type="number" step="0.01" min="0" value="${d.oldPrice||''}" placeholder="—" style="padding:8px;margin-top:4px;"></div>
+          <div style="width:78px;"><label style="margin:0;font-size:11px;">Stock</label><input id="qs_${esc(d.id)}" type="number" min="0" value="${d.stock}" style="padding:8px;margin-top:4px;"></div>
+          <label class="check" style="margin:0 0 8px;"><input type="checkbox" id="qr_${esc(d.id)}" ${isRx(d)?'checked':''}> Rx</label>
+          <button class="soft sm" style="margin-left:auto;" onclick="quickSaveDrug('${esc(d.id)}')">Save</button>
+        </div>
+      </div>`).join(''):'<div class="small" style="padding:26px 0;text-align:center;">No products found. Click <b>+ Add Product</b> to get started.</div>'}
+    </div>`;
+}
+function openDrugModal(editId){
+  const maxP = (activeShop.features && activeShop.features.maxProducts) || 40;
+  if(!editId && drugs.length >= maxP){ toast(`Plan limit reached (${maxP} products). Ask Admin to upgrade.`); return; }
+  const d = editId ? drugs.find(x=>x.id===editId) : null;
+  pendingEditImage = d ? (d.image||'') : '';
+  const allCats = cats();
+  openSheet(`<div class="sheet-head"><h3>${d?'Edit Product':'Add New Product'}</h3><button class="icon" onclick="closeSheet()">✕</button></div>
+    <label style="margin-top:0;">Product name *</label><input id="mName" value="${esc(d?d.name:'')}" placeholder="Product name">
+    <div class="grid2">
+      <div><label>Brand / maker</label><input id="mBrand" value="${esc(d?d.brand:'')}" placeholder="Generic"></div>
+      <div><label>Unit / pack size</label><input id="mUnit" value="${esc(d?d.unit:'1 pack')}" placeholder="1 pack"></div>
+      <div><label>Price (${esc(S.currency)}) *</label><input id="mPrice" type="number" min="0" step="0.01" value="${d?d.price:''}"></div>
+      <div><label>Old price (optional discount)</label><input id="mOld" type="number" min="0" step="0.01" value="${d&&d.oldPrice?d.oldPrice:''}"></div>
+      <div><label>Stock quantity</label><input id="mStock" type="number" min="0" step="1" value="${d?d.stock:20}"></div>
+      <div><label>Category</label><select id="mCat">${allCats.map(c=>`<option ${d&&d.category===c?'selected':''}>${esc(c)}</option>`).join('')}</select></div>
+      <div><label>Classification</label><select id="mClass">${CLASSES.map(c=>`<option ${(d?classOf(d):'Over the counter')===c?'selected':''}>${c}</option>`).join('')}</select></div>
+      <div class="rxonly"><label>Dosage form</label><select id="mForm"><option value="">—</option>${FORMS.map(f=>`<option ${d&&d.form===f?'selected':''}>${f}</option>`).join('')}</select></div>
+    </div>
+    <label class="rxonly">Age range (optional)</label><input class="rxonly" id="mAge" value="${esc(d?d.ageRange:'')}" placeholder="e.g. 12+">
+    <label>Description</label><textarea id="mDesc" rows="2">${esc(d?d.description:'')}</textarea>
+    <label>Product photo</label>
+    <input type="file" accept="image/*" onchange="onDrugImgPick(event)">
+    <img id="mImgPrev" src="${safeUrl(pendingEditImage)}" style="${pendingEditImage?'display:block':'display:none'};width:120px;height:100px;object-fit:contain;border-radius:10px;border:1px solid var(--border);margin-top:8px;background:var(--surface-2);">
+    ${pendingEditImage?`<button class="ghost xs" style="margin-top:6px;" onclick="pendingEditImage='';$('mImgPrev').style.display='none';">Remove photo</button>`:''}
+    <div style="display:flex;gap:10px;margin-top:18px;">
+      <button class="ghost block" onclick="closeSheet()">Cancel</button>
+      <button class="block" onclick="saveDrugModal('${esc(editId||'')}')">${d?'Save Changes':'Add Product'}</button>
+    </div>`, { wide:true });
+  if(bizOf(activeShop)!=='Pharmacy' && $('mClass')) $('mClass').parentElement.style.display='none';
+}
+async function onDrugImgPick(e){
+  const f=e.target.files[0]; if(!f) return;
+  try{
+    pendingEditImage = assetsCap ? (await assetsCap.upload(f)).url : await shrink(f, 600, 0.72);
+    const im=$('mImgPrev'); if(im){ im.src=pendingEditImage; im.style.display='block'; }
+  }catch(err){ toast('Could not load image'); }
+}
+function saveDrugModal(editId){
+  const name=$('mName').value.trim(), price=parseFloat($('mPrice').value), stock=parseInt($('mStock').value||'0',10), old=parseFloat($('mOld').value);
+  if(!name || isNaN(price) || price<0){ toast('Enter a valid name and price'); return; }
+  const data = {
+    name, brand:$('mBrand').value.trim(), unit:$('mUnit').value.trim()||'1 pack',
+    price, stock:isNaN(stock)||stock<0?0:stock, category:$('mCat').value,
+    classification:$('mClass').value, form:$('mForm').value,
+    ageRange:$('mAge').value.trim(), description:$('mDesc').value.trim(),
+    rx:$('mClass').value==='Prescription only',
+    image:pendingEditImage||''
+  };
+  if(!isNaN(old) && old>price) data.oldPrice=old;
+  if(editId){
+    const idx=drugs.findIndex(x=>x.id===editId);
+    if(idx>=0){ drugs[idx]={ id:editId, ...data }; }
+    toast('Product updated');
+  } else {
+    drugs.unshift({ id:uid(), ...data });
+    toast('Product added');
+  }
+  saveShopLocal(); closeSheet(); render();
+}
+function quickSaveDrug(id){
+  const d=drugs.find(x=>x.id===id); if(!d) return;
+  const price=parseFloat($('qp_'+id).value), stock=parseInt($('qs_'+id).value,10), old=parseFloat($('qo_'+id).value);
+  if(isNaN(price)||price<0||isNaN(stock)||stock<0){ toast('Invalid price or stock'); return; }
+  const rx=$('qr_'+id).checked;
+  d.price=price; d.stock=stock; d.rx=rx;
+  d.classification = rx ? 'Prescription only' : (d.classification==='Prescription only'?'Over the counter':d.classification);
+  if(!isNaN(old) && old>price) d.oldPrice=old; else delete d.oldPrice;
+  saveShopLocal(); toast('Saved'); render();
+}
+function duplicateDrug(id){
+  const maxP = (activeShop.features && activeShop.features.maxProducts) || 40;
+  if(drugs.length>=maxP){ toast(`Plan limit reached (${maxP})`); return; }
+  const d=drugs.find(x=>x.id===id); if(!d) return;
+  drugs.unshift({ ...d, id:uid(), name:d.name+' (Copy)' });
+  saveShopLocal(); toast('Product duplicated'); render();
+}
+async function removeDrug(id){
+  if(!await ask('Delete this product?')) return;
+  drugs = drugs.filter(d=>d.id!==id); saveShopLocal(); toast('Removed'); render();
+}
+
+// ================= OWNER: CUSTOMIZE STOREFRONT =================
+let pvTab='home';
+function previewPage(){ try{ return VIEWS[pvTab]({}); }catch(e){ return '<p style="padding:20px">Add products to preview this page.</p>'; } }
+function ownerCustomizeHTML(shop){
+  const canTheme = !shop.features || shop.features.customTheme !== false;
+  const canAds = !shop.features || shop.features.ads !== false;
+  const sample = drugs[0] || { name:'Paracetamol 500mg', brand:'Generic', price:5, oldPrice:6, unit:'1 pack' };
+  const pal = derivePalette(S.brandColor || '#b8912f');
+  return `<div class="console-head">
+      <div><h1>Customize Storefront</h1><p>Make ${esc(S.storeName)} look uniquely yours. Changes apply immediately to your live shop.</p></div>
+      <button class="soft sm" onclick="go('home')">Preview Full Store</button>
+    </div>
+    <div class="split-2">
+      ${imagesPanel(activeShop)}${themePanel()}
+  <div class="panel-card">
+        <b style="font-size:16px;">Brand Identity</b>
+        <div class="grid2">
+          <div><label>Store display name</label><input id="czName" onchange="saveCustomizeForm()" value="${esc(S.storeName)}"></div>
+          <div><label>Tagline under logo</label><input id="czTag" onchange="saveCustomizeForm()" value="${esc(S.tagline||'')}" placeholder="Shop & Delivery"></div>
+        </div>
+        <label>Logo icon (used when no image uploaded)</label>
+        <div class="swatches">
+          ${Object.keys(LOGO_ICONS).map(k=>`<button type="button" class="swatch ${S.logoIcon===k?'on':''}" onclick="saveSettings({logoIcon:'${k}'});render()"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">${LOGO_ICONS[k]}</svg>${k}</button>`).join('')}
+        </div>
+        <label>Upload custom logo image</label>
+        <div class="row-wrap" style="margin-top:6px;">
+          <input type="file" accept="image/*" style="flex:1;margin:0;" onchange="uploadShopLogo(this)">
+          ${S.logoUrl?`<button class="danger sm" onclick="saveSettings({logoUrl:''});render()">Remove</button>`:''}
+        </div>
+
+        <div class="divider"></div>
+        <b style="font-size:16px;">Colors &amp; Typography ${!canTheme?'<span class="status warn">Upgrade required</span>':''}</b>
+        ${canTheme?`
+          <label>Curated color palettes</label>
+          <div class="swatches">
+            ${Object.entries(THEME_PRESETS).map(([k,v])=>`<button type="button" class="swatch ${S.brandColor.toLowerCase()===v.brand.toLowerCase()?'on':''}" onclick="saveSettings({themePreset:'${k}',brandColor:'${v.brand}'});render()"><i style="background:${v.brand}"></i>${esc(v.label)}</button>`).join('')}
+          </div>
+          <div class="grid3">
+            <div><label>Custom brand color</label><input id="czColor" type="color" value="${esc(S.brandColor||'#b8912f')}" onchange="saveSettings({themePreset:'custom',brandColor:this.value});render()"></div>
+            <div><label>Font pairing</label><select id="czFont" onchange="saveSettings({fontPair:this.value});render()">${Object.entries(FONT_PAIRS).map(([k,v])=>`<option value="${k}" ${S.fontPair===k?'selected':''}>${esc(v.label)}</option>`).join('')}</select></div>
+            <div><label>Appearance</label><select id="czApp" onchange="saveSettings({appearance:this.value});render()"><option value="auto" ${S.appearance==='auto'?'selected':''}>Auto (device)</option><option value="light" ${S.appearance==='light'?'selected':''}>Always Light</option><option value="dark" ${S.appearance==='dark'?'selected':''}>Always Dark</option></select></div>
+          </div>
+        `:`<div class="notice warn">Custom theming is not included in your current plan.</div>`}
+
+        <div class="divider"></div>
+        <b style="font-size:16px;">Homepage Sections &amp; Banners</b>
+        <label>Announcement banner (top bar)</label><input id="czAnnounce" onchange="saveCustomizeForm()" value="${esc(S.announcement||'')}" placeholder="e.g. Free delivery this weekend!">
+        <label>Announcement style</label><select onchange="saveSettings({announceMove:this.value==='1'});render()"><option value="0">Static</option><option value="1" ${S.announceMove?'selected':''}>Moving</option></select>
+        <label>Text banners (Title | Subtitle | Button)</label><textarea id="czBanners" onchange="saveCustomizeForm()" rows="3">${esc(S.banners||'')}</textarea>
+        <label>Footer notice</label><input id="czFoot" onchange="saveCustomizeForm()" value="${esc(S.footerNote||'')}" placeholder="Thank you for shopping with us">
+        <div class="row-wrap" style="margin-top:8px;">
+          <label class="check"><input type="checkbox" id="czDeals" onchange="saveCustomizeForm()" ${S.showDeals!==false?'checked':''}> Show Deals section</label>
+          <label class="check"><input type="checkbox" id="czAdsOn" onchange="saveCustomizeForm()" ${S.showAds!==false?'checked':''}> Show Adverts</label>
+          <label class="check"><input type="checkbox" id="czWaFab" onchange="saveCustomizeForm()" ${S.showWhatsappFab!==false?'checked':''}> Show WhatsApp button</label>
+        </div>
+        <button class="block" style="margin-top:16px;" onclick="saveCustomizeForm()">Save Customization</button>
+
+        <div class="divider"></div>
+        <b style="font-size:15px;">Hero Sliding Pictures (max 5)</b>
+        <input id="sSlideTitle" placeholder="Caption (optional)">
+        <input type="file" accept="image/*" onchange="addSlide(this)">
+        <div style="margin-top:8px;">${(S.slides||[]).map((x,i)=>`<div class="row" style="margin-top:8px;"><div class="row-wrap"><img src="${safeUrl(x.image)}" style="width:72px;height:44px;object-fit:cover;border-radius:8px;"><span class="small">${esc(x.title||'Slide '+(i+1))}</span></div><button class="danger xs" onclick="removeSlide(${i})">Remove</button></div>`).join('')}</div>
+
+        <div class="divider"></div>
+        <b style="font-size:15px;">Mid-page Adverts ${!canAds?'<span class="status warn">Pro Plan</span>':''}</b>
+        ${canAds?`<input id="sAdTitle" placeholder="Caption (optional)">
+          <input type="file" accept="image/*,video/*" onchange="addAd(this.files[0])">
+          <div style="display:flex;gap:8px;margin-top:8px;"><input id="sAdUrl" placeholder="Or paste https:// image/video URL" style="margin:0;"><button class="soft sm" onclick="addAd()">Add</button></div>
+          <div style="margin-top:8px;">${(S.ads||[]).map((a,i)=>`<div class="row" style="margin-top:6px;"><span class="small">${a.video?'Video':'Image'} ${i+1}: ${esc(a.title||a.url.slice(0,28))}</span><button class="danger xs" onclick="removeAd(${i})">Remove</button></div>`).join('')}</div>`
+        :`<div class="hint">Upgrade to Pro or Enterprise to display promotional adverts in the middle of your storefront.</div>`}
+      </div>
+
+      <div style="position:sticky;top:24px;">
+        <div class="small" style="font-weight:700;margin-bottom:8px;text-transform:uppercase;letter-spacing:.06em;">Live Storefront Preview</div>
+        <div class="row-wrap" style="margin-bottom:8px">${[['home','Home'],['categories','Categories'],['list','Products'],['cart','Cart']].map(([v,l])=>`<button class="${pvTab===v?'':'soft'} xs" onclick="pvTab='${v}';render()">${l}</button>`).join('')}</div>
+        <div class="mini-preview" style="height:520px;overflow:auto">${S.announcement?announceHTML():''}<div inert>${previewPage()}</div></div>
+      </div>`;
+}
+async function uploadShopLogo(inp){
+  const f=inp.files[0]; if(!f) return;
+  try{ const url = assetsCap ? (await assetsCap.upload(f)).url : await shrink(f, 260, 0.8); await saveSettings({ logoUrl:url }); render(); toast('Logo updated'); }catch(e){ toast('Could not upload logo'); }
+  inp.value='';
+}
+async function saveCustomizeForm(){
+  await saveSettings({
+    storeName:$('czName').value.trim() || activeShop.name,
+    tagline:$('czTag').value.trim(),
+    announcement:$('czAnnounce').value.trim(),
+    banners:$('czBanners').value.trim(),
+    footerNote:$('czFoot').value.trim(),
+    showDeals:$('czDeals').checked,
+    showAds:$('czAdsOn').checked,
+    showWhatsappFab:$('czWaFab').checked
+  });
+  activeShop.name = S.storeName; savePlatform();
+  toast('Customization saved'); render();
+}
+async function addSlide(inp){
+  const f=inp.files[0]; if(!f) return;
+  if((S.slides||[]).length>=5){ toast('Max 5 slides'); return; }
+  try{ const image = assetsCap ? (await assetsCap.upload(f)).url : await shrink(f, 800, 0.7); await saveSettings({ slides:[...(S.slides||[]),{ image, title:$('sSlideTitle').value.trim() }] }); render(); toast('Slide added'); }catch(e){ toast('Could not add slide'); }
+  inp.value='';
+}
+async function removeSlide(i){ await saveSettings({ slides:S.slides.filter((_,j)=>j!==i) }); render(); }
+async function addAd(f){
+  if((S.ads||[]).length>=8){ toast('Max 8 adverts'); return; }
+  try{
+    let url, video=false;
+    if(f){ video=f.type.startsWith('video'); url = assetsCap ? (await assetsCap.upload(f)).url : await shrink(f, 700, 0.7); }
+    else{ url=$('sAdUrl').value.trim(); if(!/^https:\/\//.test(url)){ toast('Enter an https:// URL'); return; } video=/\.(mp4|webm)(\?|$)/i.test(url); }
+    await saveSettings({ ads:[...(S.ads||[]),{ url, video, title:$('sAdTitle').value.trim() }] }); render(); toast('Advert added');
+  }catch(e){ toast('Could not add advert'); }
+}
+async function removeAd(i){ await saveSettings({ ads:S.ads.filter((_,j)=>j!==i) }); render(); }
+
+// ================= OWNER: SETTINGS & BILLING =================
+function ownerSettingsHTML(shop){
+  const v=k=>esc(S[k]||'');
+  const canPromo = !shop.features || shop.features.promos !== false;
+  const canOnline = !shop.features || shop.features.onlinePay !== false;
+  return `<div class="console-head"><div><h1>Store Settings &amp; Payments</h1><p>Configure delivery, contact numbers, payment methods, and categories.</p></div></div>
+  <div class="panel-card">
+    <label style="margin-top:0;">What kind of shop is this?</label><select id="sBiz">${bizOptions(bizOf(shop))}</select>
+    <label class="check"><input type="checkbox" id="sOpen" ${S.acceptingOrders?'checked':''}> Accepting customer orders (untick to temporarily close)</label>
+    <label>Closed message</label><input id="sClosedMsg" value="${v('closedMessage')}">
+    <div class="grid3">
+      <div><label>Opening hours</label><input id="sHours" value="${v('hours')}"></div>
+      <div><label>Phone number</label><input id="sPhone" value="${v('phone')}"></div>
+      <div><label>WhatsApp number</label><input id="sWa" value="${v('whatsapp')}"></div>
+      <div><label>Currency symbol</label><input id="sCur" value="${v('currency')}"></div>
+      <div><label>Delivery fee</label><input id="sFee" type="number" step="0.01" min="0" value="${S.deliveryFee}"></div>
+      <div><label>Free delivery above (0=off)</label><input id="sFree" type="number" step="0.01" min="0" value="${S.freeAbove}"></div>
+      <div><label>Minimum order</label><input id="sMin" type="number" step="0.01" min="0" value="${S.minOrder}"></div>
+      <div><label>Low stock alert at</label><input id="sLow" type="number" min="0" value="${S.lowStock}"></div>
+      <div><label>Delivery ETA text</label><input id="sEta" value="${v('eta')}" placeholder="Same day in Accra"></div>
+    </div>
+    <div class="divider"></div>
+    <b style="font-size:15px;">Customer Payment Methods</b>
+    <div class="row-wrap" style="margin-top:6px;">
+      <label class="check"><input type="checkbox" id="sCash" ${S.payCash?'checked':''}> Cash on delivery</label>
+      <label class="check"><input type="checkbox" id="sMomo" ${S.payMomo?'checked':''}> Mobile money</label>
+      <label class="check"><input type="checkbox" id="sBankOn" ${S.payBank?'checked':''}> Bank transfer</label>
+      <label class="check"><input type="checkbox" id="sOnline" ${S.payOnline&&canOnline?'checked':''} ${canOnline?'':'disabled'}> Pay online ${canOnline?'':'(Pro)'}</label>
+    </div>
+    <div class="grid2">
+      <div><label>MTN MoMo number</label><input id="sMtn" value="${v('momoMtn')}"></div>
+      <div><label>Telecel Cash number</label><input id="sTel" value="${v('momoTel')}"></div>
+      <div><label>AirtelTigo number</label><input id="sAt" value="${v('momoAt')}"></div>
+      <div><label>Account name</label><input id="sMomoName" value="${v('momoName')}"></div>
+    </div>
+    <label>Bank transfer details</label><textarea id="sBank" rows="2">${v('bank')}</textarea>
+    <label>Online payment link (https:// Paystack/Flutterwave)</label><input id="sPayLink" value="${v('payLink')}" ${canOnline?'':'disabled'}>
+    <div class="divider"></div>
+    <label>Categories (comma separated)</label><textarea id="sCats" rows="2">${v('categories')}</textarea>
+    <label>Promo codes (CODE:10% or CODE:5) ${canPromo?'':'— not on plan'}</label><textarea id="sPromos" rows="2" ${canPromo?'':'disabled'}>${v('promos')}</textarea>
+    <label>Physical shop locations, one per line: Branch | Address | Phone</label><textarea id="sPharm" rows="2">${v('pharmacies')}</textarea>
+    <button class="block" style="margin-top:18px;" onclick="saveOwnerSettingsForm()">Save Settings</button>
+  </div>`;
+}
+async function saveOwnerSettingsForm(){
+  const type=$('sBiz').value;
+  if(type!==bizOf(activeShop)){
+    activeShop.bizType=type; $('sCats').value=BIZ[type];
+    logAudit('Owner', 'category_changed', activeShop.name, type); savePlatform();
+  }
+  const num=(id,d)=>{ const n=parseFloat($(id).value); return isNaN(n)||n<0?d:n; };
+  await saveSettings({
+    acceptingOrders:$('sOpen').checked, closedMessage:$('sClosedMsg').value.trim(),
+    hours:$('sHours').value.trim(), phone:$('sPhone').value.trim(), whatsapp:$('sWa').value.trim(),
+    currency:$('sCur').value.trim()||'₵', deliveryFee:num('sFee',0), freeAbove:num('sFree',0),
+    minOrder:num('sMin',0), lowStock:num('sLow',10), eta:$('sEta').value.trim(),
+    payCash:$('sCash').checked, payMomo:$('sMomo').checked, payBank:$('sBankOn').checked, payOnline:$('sOnline').checked,
+    momoMtn:$('sMtn').value.trim(), momoTel:$('sTel').value.trim(), momoAt:$('sAt').value.trim(), momoName:$('sMomoName').value.trim(),
+    bank:$('sBank').value.trim(), payLink:$('sPayLink').value.trim(),
+    categories:$('sCats').value.trim(), promos:$('sPromos').value.trim(), pharmacies:$('sPharm').value.trim()
+  });
+  toast('Store settings saved');
+}
+
+function ownerBillingHTML(shop, plan, dLeft){
+  const f = shop.features || {};
+  const myPays = payments.filter(p=>p.shopId===shop.id).sort((a,b)=>b.createdAt-a.createdAt);
+  return `<div class="console-head"><div><h1>Billing &amp; Security</h1><p>Manage your subscription plan, renewal proofs, and owner passcode.</p></div></div>
+  <div class="split-eq">
+    <div class="panel-card">
+      <div class="row"><b style="font-size:17px;">${esc(plan.name)} Plan</b><span class="status ${esc(shop.status)}">${esc(statusLabel(shop.status))}</span></div>
+      <div style="font-family:var(--font-head);font-size:28px;font-weight:700;margin:8px 0;">${shop.fee>0?pMoney(shop.fee):'Free'} <span class="small">/ ${esc(shop.billingCycle)}</span></div>
+      <div class="kv"><span>Next due date</span><b>${fmtDate(shop.nextDueDate)} ${dLeft!=null&&shop.fee>0?`(${dLeft>=0?dLeft+'d left':'overdue'})`:''}</b></div>
+      <div class="kv"><span>Last payment</span><b>${fmtDate(shop.lastPaidAt)}</b></div>
+      <div class="kv"><span>Max products</span><b>${f.maxProducts||40}</b></div>
+      <div class="divider"></div>
+      <b style="font-size:14px;">Submit Renewal Payment Proof</b>
+      
+        <div><label>Method</label><select id="obMethod">${PAY_METHODS.map(m=>`<option>${esc(m)}</option>`).join('')}</select></div><input id="obAmt" type="hidden" value="${Number(shop.fee||0)}">
+      <label>Transaction reference</label><input id="obRef" placeholder="MOMO / Bank Txn ID">
+      <button class="soft block sm" style="margin-top:12px;" onclick="submitRenewalProof()">Submit Renewal Proof</button>
+    </div>
+    <div>
+      <div class="panel-card" style="margin-bottom:16px;">
+        <b style="font-size:16px;">Change Owner Passcode</b>
+        <label>New passcode (min 6 chars)</label>
+        <input id="owNewPass" type="password" placeholder="Enter new passcode">
+        <button class="block sm" style="margin-top:12px;" onclick="changeOwnerPass()">Update Passcode</button>
+        <div class="hint">Keep this private. Only you and the platform admin can reset access.</div>
+      </div>
+      <div class="panel-card">
+        <b style="font-size:16px;">Payment History</b>
+        ${myPays.length?myPays.map(p=>`<div class="kv"><div><b>${pMoney(p.amount)}</b><div class="small">${esc(p.method)} · ${esc(p.reference)} · ${fmtDate(p.createdAt)}</div></div><span class="status ${esc(p.status)}">${esc(p.status)}</span></div>`).join(''):'<div class="small" style="margin-top:8px;">No payments recorded yet.</div>'}
+      </div>
+    </div>
+  </div>`;
+}
+function submitRenewalProof(){
+  const method=$('obMethod').value, amount=parseFloat($('obAmt').value), reference=$('obRef').value.trim();
+  if(!reference || isNaN(amount) || amount<=0){ toast('Enter reference and amount'); return; }
+  payments.unshift({ id:uid(), shopId:activeShop.id, shopSlug:activeShop.slug, shopName:activeShop.name, amount, method, reference, payerNumber:activeShop.ownerPhone||'', note:'Renewal payment', periodDays:BILLING_DAYS[activeShop.billingCycle]||30, status:'pending', submittedBy:'owner', createdAt:Date.now(), reviewedAt:null });
+  logAudit('Owner ('+activeShop.slug+')', 'payment_submitted', activeShop.name, `Renewal ref ${reference} (${pMoney(amount)})`);
+  savePlatform(); toast('Renewal proof sent to admin'); render();
+}
+async function changeOwnerPass(){
+  const p=$('owNewPass').value; if(p.length<6){ toast('Passcode must be at least 6 characters'); return; }
+  const h=await hashOwner(activeShop.slug, p);
+  activeShop.passHash = h; activeShop.updatedAt = Date.now();
+  if(ownerSession && !ownerSession.impersonating) persistOwnerSession({ ...ownerSession, passHash:h }, true);
+  logAudit('Owner ('+activeShop.slug+')', 'passcode_changed', activeShop.name, 'Owner updated passcode');
+  savePlatform(); $('owNewPass').value=''; toast('Passcode updated');
+}
+
+// ================= SUPER ADMIN AUTH & CONSOLE =================
+async function submitSuperLogin(){
+  const pass=$('saPass').value; if(!pass){ toast('Enter Super Admin passcode'); return; }
+  const h=await hashSuper(pass);
+  if(h !== P.superPassHash){ toast('Incorrect Super Admin passcode'); return; }
+  superAuthed=true;
+  ssSet(PK.superSess, h);
+  if($('saRem').checked) lsSet(PK.superSess, h);
+  logAudit('Super Admin', 'admin_login', P.platformName, 'Signed into platform console');
+  savePlatform(); render(); toast('Super Admin unlocked');
+}
+function superSignOut(){
+  superAuthed=false; ssDel(PK.superSess); lsDel(PK.superSess);
+  if(ownerSession && ownerSession.impersonating){ ownerSession=null; ssDel(PK.ownerSess); lsDel(PK.ownerSess); }
+  go('superadmin'); toast('Super Admin locked');
+}
+
+VIEWS.superadmin = () => {
+  if(!superAuthed){
+    return `<div class="gate-split-wrap">
+      <div class="gate-split-media">
+        <img src="${OYO_MEDIA.showcase}" alt="OYO Platform Showcase">
+        <div class="gate-split-quote">
+          <div class="oyo-eyebrow" style="color:#dfb95a;margin-bottom:12px;"><span class="oyo-eyebrow-line"></span>Platform Governance</div>
+          <h2>Command every storefront across ${esc(P.platformName)}.</h2>
+          <p>Provision partner shops, confirm subscription payments, inspect order flow, and manage access locks securely.</p>
+        </div>
+      </div>
+      <div class="gate-split-panel">
+        <div style="width:100%;max-width:420px;display:flex;align-items:center;justify-content:space-between;margin-bottom:20px;">
+          ${oyoBrandLockup('Admin Console')}
+          ${themeToggleBtn()}
+        </div>
+        <div class="gate-split-card">
+          <h1 style="font-family:var(--font-head);font-size:28px;margin:0 0 6px;letter-spacing:-.02em;">${esc(P.platformName)} Admin</h1>
+          <p class="small" style="margin:0 0 20px;">Restricted access for platform administrators.</p>
+          <label style="margin-top:0;">Master Passcode</label>
+          <div class="gate-light-input">
+            <span class="lead-ic">${uiSvg.key}</span>
+            <input id="saPass" type="password" placeholder="Enter master passcode" onkeydown="if(event.key==='Enter')submitSuperLogin()">
+            <button type="button" class="oyo-pw-toggle" onclick="togglePw('saPass',this)" aria-label="Show password">${uiSvg.eye}</button>
+          </div>
+          <label class="check" style="margin-top:14px;"><input type="checkbox" id="saRem" checked> Keep unlocked on this device</label>
+          <button class="block" style="margin-top:18px;border-radius:999px;padding:13px 18px;" onclick="submitSuperLogin()">Unlock Console ${uiSvg.arrowRight}</button>
+          
+          <div class="divider"></div>
+          <div class="row-wrap" style="justify-content:space-between;">
+            <button class="ghost sm" onclick="go('landing')">← Home</button>
+            <button class="ghost sm" onclick="go('owner')">Owner Login</button>
+          </div>
+        </div>
+      </div>
+    </div>`;
+  }
+  const pendPay = payments.filter(p=>p.status==='pending').length;
+  const lockedCt = shops.filter(s=>s.status==='pending_payment'||s.status==='locked').length;
+  const tabs = [
+    ['overview', navSvg.grid,    'Overview'],
+    ['shops',    navSvg.store,   `Shops${lockedCt?`<span class="pill-ct">${lockedCt}</span>`:''}`],
+    ['orders',   navSvg.log,     'Orders'],
+    ['payments', navSvg.wallet,  `Payments${pendPay?`<span class="pill-ct">${pendPay}</span>`:''}`],
+    ['plans',    navSvg.layers,  'Plans'],
+    ['settings', navSvg.sliders, 'Settings'],
+  ];
+  let body = '';
+  if(superTab==='overview') body = saOverviewHTML();
+  else if(superTab==='shops') body = saShopsHTML();
+  else if(superTab==='orders') body = saAllHTML('orders');
+  else if(superTab==='products') body = saAllHTML('products');
+  else if(superTab==='payments') body = saPaymentsHTML();
+  else if(superTab==='plans') body = saPlansHTML();
+  else if(superTab==='settings') body = saSettingsHTML();
+  else if(superTab==='audit') body = saAuditHTML();
+
+  return `<div class="console-shell">
+    <aside class="console-side">
+      <div class="console-brand">
+        <div class="console-brand-id">
+          <div class="logo-mark" style="background:var(--brand);color:var(--on-brand);border-color:var(--brand);">${navSvg.shield}</div>
+          <div style="min-width:0;"><b>${esc(P.platformName)}</b><small>Super Admin</small></div>
+        </div>
+        <button class="ghost xs" onclick="go('directory')">Shops</button>
+      </div>
+      <nav class="console-nav">
+        ${tabs.map(([id,ic,lbl])=>`<button class="${superTab===id?'active':''}" onclick="superTab='${id}';render()">${ic}<span>${lbl}</span></button>`).join('')}
+      </nav>
+      <div class="console-side-foot">
+        <button class="sm block" onclick="openCreateShopModal()">+ Create New Shop</button>
+        <button class="ghost sm block" onclick="go('directory')">View Directory</button>
+        <button class="danger block" onclick="superSignOut()">Lock Admin</button>
+      </div>
+    </aside>
+    <main class="console-main">${body}</main>
+  </div>`;
+};
+
+function saOverviewHTML(){
+  const activeCt = shops.filter(s=>s.status==='active').length;
+  const pendCt = shops.filter(s=>s.status==='pending_payment').length;
+  const lockedCt = shops.filter(s=>s.status==='locked').length;
+  const collected = payments.filter(p=>p.status==='approved').reduce((a,p)=>a+Number(p.amount||0),0);
+  const pendProofs = payments.filter(p=>p.status==='pending');
+  const overdue = shops.filter(s=>s.status==='active' && s.fee>0 && s.nextDueDate && s.nextDueDate < Date.now());
+  const totalOrders = shops.reduce((a,sh)=>a+getShopOrders(sh.id).length,0);
+  const totalShopsDenom = Math.max(1, shops.length);
+  const mrr = shops.filter(s=>s.status==='active'&&s.fee>0).reduce((a,s)=>a+(s.billingCycle==='yearly'?s.fee/12:(s.billingCycle==='quarterly'?s.fee/3:s.fee)),0);
+
+  return `<div class="console-head">
+      <div><h1>Platform Overview</h1><p>Control every shop, owner access, and subscription payment locks from one place.</p></div>
+      <div class="row-wrap">
+        ${overdue.length?`<button class="warn-btn sm" onclick="lockOverdueShops()">Lock Overdue (${overdue.length})</button>`:''}
+        <button class="sm" onclick="openCreateShopModal()">+ Create New Shop</button>
+      </div>
+    </div>
+    <div class="stats">
+      <div class="stat accent"><span>Active Shops</span><b>${activeCt}</b><div class="sub">${shops.length} total provisioned</div></div>
+      <div class="stat"><span>Locked / Pending</span><b>${pendCt+lockedCt}</b><div class="sub">${pendCt} awaiting 1st payment</div></div>
+      <div class="stat"><span>Collected Revenue</span><b>${pMoney(collected)}</b><div class="sub">Est. MRR ${pMoney(mrr)}</div></div>
+      <div class="stat"><span>Pending Proofs</span><b>${pendProofs.length}</b><div class="sub">${totalOrders} total customer orders</div></div>
+    </div>
+
+    ${pendProofs.length?`<div class="panel-card" style="margin-top:18px;border-color:color-mix(in srgb,var(--warn) 40%,var(--border));">
+      <div class="row" style="margin-bottom:10px;"><b style="font-size:16px;">Awaiting Payment Approval (${pendProofs.length})</b><button class="ghost xs" onclick="superTab='payments';render()">View all</button></div>
+      ${pendProofs.map(p=>`<div class="row" style="padding:10px 0;border-top:1px solid var(--border);flex-wrap:wrap;">
+        <div><b>${esc(p.shopName)}</b> <span class="small mono">(${esc(p.shopSlug)})</span>
+          <div class="small">${pMoney(p.amount)} via <b>${esc(p.method)}</b> · Ref <code class="mono">${esc(p.reference)}</code> · ${fmtDateTime(p.createdAt)}</div>
+        </div>
+        <div class="row-wrap">
+          <button class="ok-btn sm" onclick="approvePayment('${esc(p.id)}')">Approve &amp; Unlock</button>
+          <button class="danger sm" onclick="rejectPayment('${esc(p.id)}')">Reject</button>
+        </div>
+      </div>`).join('')}
+    </div>`:''}
+
+    <div class="split-2" style="margin-top:18px;">
+      <div class="panel-card">
+        <b style="font-size:16px;">Shop Status Breakdown</b>
+        <div style="margin-top:14px;">
+          <div class="bar-row"><span class="lbl">Active &amp; Live</span><div class="track"><i style="width:${Math.round(activeCt/totalShopsDenom*100)}%;background:var(--ok);"></i></div><span class="val">${activeCt}</span></div>
+          <div class="bar-row"><span class="lbl">Pending Payment</span><div class="track"><i style="width:${Math.round(pendCt/totalShopsDenom*100)}%;background:var(--warn);"></i></div><span class="val">${pendCt}</span></div>
+          <div class="bar-row"><span class="lbl">Locked / Suspended</span><div class="track"><i style="width:${Math.round(lockedCt/totalShopsDenom*100)}%;background:var(--danger);"></i></div><span class="val">${lockedCt}</span></div>
+          <div class="bar-row"><span class="lbl">Archived</span><div class="track"><i style="width:${Math.round(shops.filter(s=>s.status==='archived').length/totalShopsDenom*100)}%;background:var(--muted);"></i></div><span class="val">${shops.filter(s=>s.status==='archived').length}</span></div>
+        </div>
+      </div>
+      <div class="panel-card">
+        <div class="row"><b style="font-size:16px;">Recent Activity</b><button class="ghost xs" onclick="superTab='audit';render()">All</button></div>
+        <div style="margin-top:8px;">
+          ${auditLog.slice(0,5).map(a=>`<div style="padding:8px 0;border-bottom:1px solid var(--border);"><div class="small" style="color:var(--text);"><b>${esc(a.target)}</b> — ${esc(a.detail||a.action)}</div><div class="small">${esc(a.actor)} · ${fmtDateTime(a.at)}</div></div>`).join('')||'<div class="small">No activity yet.</div>'}
+        </div>
+      </div>
+    </div>`;
+}
+
+function saShopsHTML(){
+  const q = superShopSearch.toLowerCase().trim();
+  const list = shops.filter(s=>{
+    const mF = superShopFilter==='all' || s.status===superShopFilter;
+    const mQ = !q || [s.name,s.slug,s.ownerName,s.ownerPhone,s.ownerEmail,s.ownerUsername].join(' ').toLowerCase().includes(q);
+    return mF && mQ;
+  });
+  return `<div class="console-head">
+      <div><h1>Shops &amp; Owner Access</h1><p>Create invite-only shops, issue credentials, and lock or unlock access based on payment.</p></div>
+      <button class="sm" onclick="openCreateShopModal()">+ Create New Shop</button>
+    </div>
+    <div class="row-wrap" style="margin-bottom:14px;">
+      <input id="superShopSearchIn" style="flex:1;min-width:200px;margin:0;" placeholder="Search by shop name, slug, or owner..." value="${esc(superShopSearch)}" oninput="superShopSearch=this.value;render()">
+      <div class="row-wrap">
+        ${[['all','All'],['active','Active'],['pending_payment','Pending Payment'],['locked','Locked'],['archived','Archived']].map(([v,lbl])=>`<button class="fpill ${superShopFilter===v?'on':''}" onclick="superShopFilter='${v}';render()">${lbl}</button>`).join('')}
+      </div>
+    </div>
+    <div class="shop-grid">
+      ${list.map(sh=>{
+        const st = getShopSettings(sh.id);
+        const dc = getShopDrugs(sh.id).length;
+        const oc = getShopOrders(sh.id).length;
+        const plan = P.plans.find(x=>x.id===sh.planId) || { name:sh.planId };
+        const locked = isShopLocked(sh);
+        const dLeft = daysUntil(sh.nextDueDate);
+        const overdue = dLeft!==null && dLeft<0 && sh.fee>0;
+        const pend = payments.some(p=>p.shopId===sh.id && p.status==='pending');
+        return `<div class="shop-card ${sh.status==='locked'?'is-locked':(sh.status==='pending_payment'?'is-pending':'')}">
+          <div class="row" style="align-items:flex-start;">
+            <div style="display:flex;gap:12px;align-items:center;min-width:0;">
+              <div class="shop-avatar" style="background:${esc(st.brandColor||'#b8912f')}">${safeUrl(st.logoUrl)?`<img src="${safeUrl(st.logoUrl)}" alt="">`:esc((st.storeName||sh.name).slice(0,2).toUpperCase())}</div>
+              <div style="min-width:0;">
+                <b style="font-size:17px;display:block;">${esc(st.storeName||sh.name)}</b>
+                <span class="small">${esc(bizOf(sh))} · ${esc(firstAddress(st))}</span>
+              </div>
+            </div>
+            <span class="status ${esc(sh.status)}"><span class="status-dot"></span>${esc(statusLabel(sh.status))}</span>
+          </div>
+          ${pend?`<div class="notice warn" style="margin:0;padding:8px 12px;font-size:12px;">Owner submitted a payment proof awaiting your review.</div>`:''}
+          <div class="small">Owner: <b>${esc(sh.ownerName)}</b> · ${esc(sh.ownerPhone||'No phone')} ${sh.ownerEmail?'· '+esc(sh.ownerEmail):''}</div>
+          <div class="shop-meta">
+            <div>Plan<b>${esc(plan.name)} · ${sh.fee>0?pMoney(sh.fee):'Free'}</b></div>
+            <div>Due Date<b style="${overdue?'color:var(--danger)':''}">${fmtDate(sh.nextDueDate)}${overdue?' (Overdue)':''}</b></div>
+            <div>Catalog<b>${dc} items · ${oc} orders</b></div>
+          </div>
+          <div class="row-wrap">
+            <button class="sm" onclick="openManageShopModal('${esc(sh.id)}')">Manage</button>
+            ${locked
+              ? `<button class="ok-btn sm" onclick="toggleShopLock('${esc(sh.id)}')">${navSvg.unlock} Unlock</button>`
+              : `<button class="warn-btn sm" onclick="toggleShopLock('${esc(sh.id)}')">${navSvg.lock} Lock</button>`}
+            <button class="soft sm" onclick="impersonateShop('${esc(sh.id)}')">Open Studio</button>
+            <button class="ghost sm" onclick="switchToShop('${esc(sh.slug)}')">Store</button>
+            <button class="ghost xs" onclick="copyText(shopUrl('${esc(sh.slug)}'),'Store URL copied')">Copy URL</button>
+          </div>
+        </div>`;
+      }).join('') || '<div class="panel-card small" style="text-align:center;padding:34px;">No shops match your filter.</div>'}
+    </div>`;
+}
+
+// ================= OYO ACCOUNTS & STORE CHOOSER =================
+let authMode = 'signup';
+let prefBiz = '';
+const myAccount = () => (P.accounts||[]).find(a=>a.email===lsGet('gkmt_acct'));
+const avatar = (img, name, round=false) => `<span class="av${round?' round':''}">${safeUrl(img)?`<img src="${esc(safeUrl(img))}" alt="">`:esc(String(name||'?').slice(0,2).toUpperCase())}</span>`;
+function scrollOyo(id){ const el=document.getElementById(id); if(el) el.scrollIntoView({behavior:'smooth', block:'start'}); }
+function openDemoStore(slug){
+  const sh = shops.find(x=>x.slug===slug);
+  if(sh) switchToShop(slug, 'store');
+  else if(shops[0]) switchToShop(shops[0].slug, 'store');
+}
+function chooseTemplate(biz){
+  prefBiz = biz; authMode = 'signup';
+  const card = document.getElementById('oyoAuthCard');
+  if(card) card.scrollIntoView({behavior:'smooth', block:'center'});
+  setTimeout(()=>{ const n=$('aName'); if(n) n.focus(); }, 320);
+  toast(biz + ' template selected — create your account');
+}
+
+VIEWS.landing = () => {
+  const up = authMode==='signup';
+  const fee = pMoney(P.plans[0].fee);
+  const plans = (P.plans && P.plans.length) ? P.plans : DEFAULT_PLANS;
+  return `<div class="oyo-page">
+    <header class="oyo-nav">
+      ${oyoBrandLockup('Commerce Studio')}
+      <nav class="oyo-nav-links" aria-label="Primary">
+        <a onclick="scrollOyo('oyoFeatures')">Craft</a>
+        <a onclick="scrollOyo('oyoShowcase')">Live Stores</a>
+        <a onclick="scrollOyo('oyoPricing')">Pricing</a>
+      </nav>
+      <div class="oyo-nav-actions">
+        ${themeToggleBtn()}
+        <button class="ghost oyo-nav-cta mobile-hide" onclick="go('owner')">Shop ID</button>
+        <button class="oyo-nav-cta" onclick="authMode='login';render();setTimeout(()=>scrollOyo('oyoAuthCard'),60)">Log in</button>
+      </div>
+    </header>
+
+    <main>
+      <section class="oyo-hero-wrap">
+        <div class="oyo-hero-copy">
+          <div class="oyo-eyebrow"><span class="oyo-eyebrow-line"></span>Independent Retail Platform</div>
+          <h1>Launch a store<br>people <em>remember.</em></h1>
+          <p class="oyo-hero-lead">Build a distinctive online shop with your own brand, custom theme, and instant Mobile Money orders. Try it free for 3 days — then from ${fee} a month.</p>
+
+          <div class="oyo-hero-visual">
+            <div class="slideshow">${[['heroStudio','Your brand, front and centre'],['bannerGakmed','Pharmacy storefront'],['bannerKorlecare','Wellness storefront'],['showcase','Fashion and lifestyle']].map(([k,t],i)=>`<figure style="animation-delay:${i*4}s"><img src="${OYO_MEDIA[k]}" alt="${t}"><figcaption>${t}</figcaption></figure>`).join('')}</div>
           </div>
 
           <div class="oyo-trust-row">
