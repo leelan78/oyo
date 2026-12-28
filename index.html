@@ -1199,7 +1199,7 @@ if(window.matchMedia){
 
 // ================= SLEEK ARCHITECTURAL ICON SYSTEM =================
 const OYO_MARK = (size=36) => `<span class="oyo-mark" style="width:${size}px;height:${size}px" aria-hidden="true"><svg viewBox="0 0 40 40" fill="none"><rect width="40" height="40" rx="12" fill="#17140d"/><circle cx="20" cy="20" r="10.2" stroke="#dfb95a" stroke-width="1.8"/><path d="M20 9.8v4.2M20 26v4.2M9.8 20H14M26 20h4.2" stroke="#dfb95a" stroke-width="1.5" stroke-linecap="round"/><circle cx="20" cy="20" r="3.2" fill="#dfb95a"/></svg></span>`;
-const oyoBrandLockup = (sub='Commerce Studio') => `<span class="oyo-brand" onclick="go(myAccount()?'stores':'landing')">${OYO_MARK(36)}<span><span class="oyo-brand-word">OYO</span>${sub?`<span class="oyo-brand-sub">${esc(sub)}</span>`:''}</span></span>`;
+const oyoBrandLockup = (sub='Commerce Studio') => `<span class="oyo-brand" onclick="go('landing')">${OYO_MARK(36)}<span><span class="oyo-brand-word">OYO</span>${sub?`<span class="oyo-brand-sub">${esc(sub)}</span>`:''}</span></span>`;
 
 const uiSvg = {
   user:'<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.8"/><path d="M4.5 19.5c.9-3.6 3.8-5.8 7.5-5.8s6.6 2.2 7.5 5.8"/></svg>',
@@ -1686,7 +1686,7 @@ function route(){
   if(/GAKMED Pharmacy/.test(P.momoName||'')) P.momoName='OYO Platform';
   if(/1011000000000/.test(P.bankDetails||'')) P.bankDetails='';
   shops.forEach(x=>{ if(x.trial && !x.lastPaidAt && x.status==='active' && Date.now()>x.nextDueDate){ x.status='pending_payment'; x.lockedReason='Your free trial has ended. Pay to reopen your store.'; savePlatform(); } });
-  let v = h==='superadmin' ? 'superadmin' : ['signup','login','stores'].includes(h) ? (myAccount() ? 'stores' : 'landing') : myAccount() ? 'stores' : 'landing';
+  let v = h==='superadmin' ? 'superadmin' : h==='stores' && myAccount() ? 'stores' : 'landing';
   if(slug) v = !found ? 'shop_not_found' : (((m&&m[1]==='studio') || h==='owner' || h==='admin') && isOwnerAuthed()) ? 'owner' : 'home';
   else if(h==='directory') v='directory';
   else if(h==='owner' || h==='admin') v='owner';
@@ -3146,7 +3146,7 @@ VIEWS.landing = () => {
         <a onclick="scrollOyo('oyoShowcase')">Live Stores</a>
         <a onclick="scrollOyo('oyoPricing')">Pricing</a>
       </nav>
-      <div class="oyo-nav-actions">
+      <div class="oyo-nav-actions">${myAccount()?`<button class="oyo-nav-cta" onclick="go('stores')">My Stores</button>`:''}
         ${themeToggleBtn()}
         <button class="ghost oyo-nav-cta mobile-hide" onclick="go('owner')">Shop ID</button>
         <button class="oyo-nav-cta" onclick="authMode='login';render();setTimeout(()=>scrollOyo('oyoAuthCard'),60)">Log in</button>
