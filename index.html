@@ -1396,7 +1396,7 @@ function ask(msg, def){
     document.body.appendChild(d); (inp||yes).focus();
   });
 }
-function savePlatform(){
+function savePlatform(){ fbSyncSoon();
   lsSet(PK.meta, JSON.stringify(P));
   lsSet(PK.shops, JSON.stringify(shops));
   lsSet(PK.payments, JSON.stringify(payments));
@@ -1595,23 +1595,58 @@ async function fbInit(){
   try{
     for(const m of ['app','auth','firestore']) await new Promise((ok,no)=>{ const e=document.createElement('script'); e.src=`https://www.gstatic.com/firebasejs/10.12.2/firebase-${m}-compat.js`; e.onload=ok; e.onerror=no; document.head.appendChild(e); });
     firebase.initializeApp(FB_CONFIG); fdb=firebase.firestore(); fauth=firebase.auth();
-    const user=await new Promise(ok=>{ const off=fauth.onAuthStateChanged(u=>{ off(); ok(u); }); });
-    const snap=await fdb.collection('catalog').get();
-    if(snap.empty) return;
-    shops=snap.docs.map(d=>{ const x=d.data(), old=shops.find(y=>y.id===d.id)||{};
-      lsSet(sk(d.id,'settings'), JSON.stringify(x.settings)); lsSet(sk(d.id,'drugs'), JSON.stringify(x.drugs));
-      return { ...old, ...x.shop, accountEmail:x.ownerEmail, ownerEmail:x.ownerEmail, passHash:old.passHash||'cloud' }; });
-    lsSet(PK.shops, JSON.stringify(shops));
+    await new Promise(ok=>{ const off=fauth.onAuthStateChanged(u=>{ off(); ok(u); }); });
+    await fbPull();
   }catch(e){ console.error(e); toast('Cloud unavailable — showing saved data'); }
 }
+let fbReady=false, fbKnown=new Set(), fbTimer;
+async function fbPull(){
+  const pub=await fdb.collection('public').doc('platform').get();
+  if(pub.exists) P={ ...P, ...pub.data(), accounts:P.accounts, superPassHash:P.superPassHash };
+  let state=null;
+  if(fbAdmin()){ const d=await fdb.collection('admin').doc('state').get(); if(d.exists) state=d.data(); }
+  if(state){ payments=state.payments||[]; auditLog=state.audit||[]; lsSet(PK.payments,JSON.stringify(payments)); lsSet(PK.audit,JSON.stringify(auditLog)); }
+  const snap=await fdb.collection('catalog').get();
+  fbKnown=new Set(snap.docs.map(d=>d.id));
+  if(!snap.empty){
+    const full=(state&&state.shops)||[];
+    const cloud=snap.docs.map(d=>{ const x=d.data(), old={ ...shops.find(y=>y.id===d.id), ...full.find(y=>y.id===d.id) };
+      lsSet(sk(d.id,'settings'), JSON.stringify(x.settings)); lsSet(sk(d.id,'drugs'), JSON.stringify(x.drugs));
+      return { ...old, ...x.shop, accountEmail:x.ownerEmail, ownerEmail:x.ownerEmail, passHash:old.passHash||'cloud' }; });
+    shops=cloud.concat(full.filter(y=>y.status==='archived' && !fbKnown.has(y.id)));
+    lsSet(PK.shops, JSON.stringify(shops));
+  }
+  lsSet(PK.meta, JSON.stringify(P));
+  fbReady=true;
+}
+// admin only: push shop list, locks, plans and payments
+async function fbSync(){
+  if(!fbReady||!fbAdmin()) return;
+  try{
+    const col=fdb.collection('catalog'), keep=shops.filter(x=>x.status!=='archived');
+    for(const x of keep){
+      if(fbKnown.has(x.id)) await col.doc(x.id).update({ shop:fbShop(x) }); else { await fbSave(x.id); fbKnown.add(x.id); }
+    }
+    for(const id of [...fbKnown]) if(!keep.some(x=>x.id===id)){ await col.doc(id).delete(); fbKnown.delete(id); }
+    const {accounts,superPassHash,...pub}=P;
+    await fdb.collection('public').doc('platform').set(JSON.parse(JSON.stringify(pub)));
+    await fdb.collection('admin').doc('state').set(JSON.parse(JSON.stringify({ shops:shops.map(({passHash,...x})=>x), payments, audit:auditLog.slice(0,200) })));
+  }catch(e){ console.error(e); toast('Not saved online. Check your rules.'); }
+}
+const fbSyncSoon=()=>{ if(!fbReady||!fbAdmin()) return; clearTimeout(fbTimer); fbTimer=setTimeout(fbSync,800); };
+const fbShop=x=>JSON.parse(JSON.stringify(Object.fromEntries(['id','slug','name','status','bizType','features','lockedReason','allowPreviewWhileLocked','plan','planId','fee','trial','nextDueDate','lastPaidAt','createdAt'].map(k=>[k,x[k]]))));
 function fbSendOrder(o){
   if(!fdb) return;
   fdb.collection('orders').doc(o.id).set({ ...o, shopId:activeShop.id })
     .catch(()=>toast('Order not sent online. Please send it on WhatsApp.'));
 }
 async function fbSignIn(){
-  if(!fauth) return toast('Add your Firebase config first');
-  try{ await fauth.signInWithEmailAndPassword($('fbEmail').value.trim(), $('fbPass').value); toast('Cloud signed in'); }
+  if(!fauth) return toast('Cloud is not connected. Reload and try again.');
+  try{
+    await fauth.signInWithEmailAndPassword($('fbEmail').value.trim(), $('fbPass').value);
+    if(!fbAdmin()){ await fauth.signOut(); return toast('That is not the admin account'); }
+    await fbPull(); superAuthed=true; await fbSync(); await fbPullOrders(); toast('Cloud signed in'); render();
+  }
   catch(e){ toast('Cloud sign-in failed'); }
 }
 const fbTimers={};
@@ -1620,20 +1655,14 @@ function fbQueue(id){ if(!fdb||!fauth.currentUser) return; clearTimeout(fbTimers
 async function fbSave(id){
   const sh=shops.find(x=>x.id===id); if(!sh) return;
   const ref=fdb.collection('catalog').doc(id), old=await ref.get();
-  const pick=({id,slug,name,status,bizType,features,lockedReason,allowPreviewWhileLocked})=>JSON.parse(JSON.stringify({id,slug,name,status,bizType,features,lockedReason,allowPreviewWhileLocked}));
-  const shop=pick(sh);
-  if(old.exists && !fbAdmin()){ const c=old.data().shop; ['status','features','lockedReason','allowPreviewWhileLocked'].forEach(k=>{ if(k in c) shop[k]=c[k]; else delete shop[k]; }); }
+  let shop=fbShop(sh);
+  if(old.exists && !fbAdmin()) shop={ ...old.data().shop, name:sh.name, bizType:bizOf(sh) };
   const ownerEmail=String(sh.accountEmail||sh.ownerEmail||'').toLowerCase();
   await ref.set({ shop, ownerEmail, settings:getShopSettings(id), drugs:getShopDrugs(id) });
 }
 async function fbPublish(){
   if(!fbAdmin()) return toast('Sign in as the admin first');
-  try{
-    const keep=shops.filter(s=>s.status!=='archived');
-    for(const s of keep) await fbSave(s.id);
-    for(const d of (await fdb.collection('catalog').get()).docs) if(!keep.some(s=>s.id===d.id)) await d.ref.delete();
-    toast('Catalog published');
-  }catch(e){ console.error(e); toast('Publish failed: check rules and image sizes'); }
+  await fbSync(); toast('Cloud is up to date');
 }
 async function fbPullOrders(){
   if(!fauth||!fauth.currentUser) return;
@@ -1671,6 +1700,7 @@ async function initApp(){
   }
 
   defPass = P.superPassHash === await hashSuper('superadmin2026');
+  if(fdb){ superAuthed=fbAdmin(); if(superAuthed) await fbPullOrders(); }
   route();
 }
 let defPass = false;
@@ -4027,6 +4057,15 @@ setInterval(()=>{
 
 window.addEventListener('hashchange', ()=>{ closeSheet(); route(); window.scrollTo({top:0,left:0,behavior:'instant'}); });
 
+const localConsole=VIEWS.superadmin;
+VIEWS.superadmin=()=>{
+  if(!FB_CONFIG) return localConsole();
+  if(fbAdmin()){ superAuthed=true; return localConsole(); }
+  superAuthed=false;
+  return `<div class="panel-card" style="max-width:380px;margin:40px auto"><b>Super Admin</b><label>Admin email</label><input id="fbEmail" type="email"><label>Admin password</label><input id="fbPass" type="password"><button class="block" style="margin-top:12px" onclick="fbSignIn()">Sign in</button></div>`;
+};
+const localSignOut=superSignOut;
+superSignOut=()=>{ if(fauth) fauth.signOut(); fbReady=false; localSignOut(); };
 initApp();
 </script>
 </body>
