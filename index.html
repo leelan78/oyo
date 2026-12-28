@@ -875,6 +875,8 @@ body.mode-wide #bnav,
 .slideshow{position:relative;aspect-ratio:4/3}.slideshow figure{position:absolute;inset:0;margin:0;opacity:0;animation:fade 16s infinite}.slideshow img{width:100%;height:100%;object-fit:cover}.slideshow figcaption{position:absolute;left:12px;bottom:12px;background:#000a;color:#fff;padding:6px 12px;border-radius:8px}
 @keyframes fade{0%{opacity:0}5%,25%{opacity:1}30%,100%{opacity:0}}
 .mocks{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:14px;text-align:center;margin-bottom:20px}.mock{border:6px solid #222;border-radius:22px;padding:10px;margin-bottom:6px}.mock p{border:1px solid var(--border);border-radius:8px;padding:12px 4px;margin:6px 0;font-size:12px}
+.hscroll.banners{scroll-snap-type:x mandatory;gap:12px}.hscroll.banners>.banner{flex:0 0 72%;max-width:360px;aspect-ratio:4/5;height:auto;scroll-snap-align:center;border-radius:18px}.banner.pic img{width:100%;height:100%;object-fit:cover}
+button.arrow{position:absolute;top:45%;width:40px;height:60px;padding:0;font-size:28px;background:#fff;color:#111;border:1px solid #ccc;border-radius:10px}
 </style>
 </head>
 <body>
@@ -1676,6 +1678,39 @@ async function fbPullOrders(){
   }catch(e){ toast('Could not fetch orders'); }
 }
 
+let fbSubs=[], fbKey='';
+const typing=()=>/INPUT|TEXTAREA|SELECT/.test(document.activeElement&&document.activeElement.tagName);
+function alertUser(msg){
+  toast(msg);
+  try{ navigator.vibrate&&navigator.vibrate(300); const c=new AudioContext(), o=c.createOscillator(); o.connect(c.destination); o.start(); o.stop(c.currentTime+.25); }catch(e){}
+  try{ if(Notification.permission==='granted') new Notification('OYO',{body:msg}); }catch(e){}
+}
+function fbWatch(){
+  if(!fdb) return;
+  const id=activeShop&&activeShop.id, owner=!!(id&&fauth.currentUser&&isOwnerAuthed()), mine=id?myOrders.slice(0,10).map(o=>o.id):[];
+  const key=[id,owner,fbAdmin()&&fbReady,mine.join()].join('|');
+  if(key===fbKey) return; fbKey=key; fbSubs.forEach(f=>f()); fbSubs=[];
+  const redraw=()=>{ if(!typing()) render(); }, quiet=e=>console.error(e);
+  if(owner) fbSubs.push(fdb.collection('orders').where('shopId','==',id).onSnapshot(snap=>{
+    const list=getShopOrders(id); let n=0;
+    snap.docs.forEach(d=>{ const {shopId,...o}=d.data(); if(!list.some(x=>x.id===o.id)){ list.unshift(o); n++; } });
+    if(n){ setShopOrders(id,list); if(activeShop.id===id) orders=list; alertUser(n+' new order(s)'); redraw(); }
+  },quiet));
+  mine.forEach(oid=>fbSubs.push(fdb.collection('status').doc(oid).onSnapshot(d=>{
+    if(!d.exists) return; const x=d.data(), old=statusMap[oid]||{};
+    if(old.status===x.status) return;
+    statusMap[oid]={ ...old, ...x }; lsSet(sk(id,'status'), JSON.stringify(statusMap)); alertUser('Your order '+(old.ref||'')+' is '+x.status); redraw();
+  },quiet)));
+  if(fbAdmin()&&fbReady) fbSubs.push(fdb.collection('catalog').onSnapshot(async snap=>{
+    const fresh=snap.docs.filter(d=>!fbKnown.has(d.id)); if(!fresh.length) return;
+    const names=fresh.map(d=>d.data().shop.name).join(', '); await fbPull(); alertUser('New store launched: '+names); redraw();
+  },quiet));
+}
+function fbStatus(oid,status,ref){
+  if(!fdb||!fauth.currentUser) return;
+  fdb.collection('status').doc(oid).set({status,ref,updatedAt:Date.now()}).then(()=>fdb.collection('orders').doc(oid).update({status})).catch(()=>toast('Status not sent to customer'));
+}
+
 // ================= INIT =================
 async function initApp(){
   const savedP = jget(PK.meta, null);
@@ -1792,6 +1827,7 @@ function applySettings(){
 }
 let lastKey='';
 function render(){
+  setTimeout(fbWatch,0);
   const key=cur().v+'|'+ownerTab, y=window.scrollY;
   if(key===lastKey) requestAnimationFrame(()=>window.scrollTo({top:y,behavior:'instant'}));
   lastKey=key;
@@ -1954,6 +1990,13 @@ function lcard(d){
 }
 
 // ================= STOREFRONT: HOME =================
+function adHTML(a){
+  const u=safeUrl(a.url), yt=u.match(/(?:youtu\.be\/|youtube\.com\/(?:watch\?v=|live\/|shorts\/|embed\/))([\w-]{11})/);
+  const media=yt?`<iframe src="https://www.youtube.com/embed/${yt[1]}" allow="autoplay; encrypted-media; fullscreen" allowfullscreen style="width:100%;aspect-ratio:16/9;border:0"></iframe>`
+    : a.video?`<video src="${u}" muted loop autoplay playsinline controls style="width:100%"></video>`:`<img src="${u}" alt="" style="width:100%">`;
+  return `<div class="ad" style="flex:0 0 85%">${media}${a.title?`<b>${esc(a.title)}</b>`:''}</div>`;
+}
+const slideBy=n=>{ const e=document.querySelector('.hscroll.banners'); if(e) e.scrollBy({left:n*e.clientWidth*.75,behavior:'smooth'}); };
 VIEWS.home = () => {
   const pal = derivePalette(S.brandColor || '#b8912f');
   const bCols = [pal.grad1, pal.grad2, `linear-gradient(135deg,#2a2a26,#4b473e)`, pal.grad1];
@@ -1966,15 +2009,16 @@ VIEWS.home = () => {
     return `<div class="cat" onclick="openCat(${i})">${p?`<div class="ico shot"><img src="${safeUrl(p.image)}" alt=""></div>`:tile(c,42)}<span>${esc(c)}</span></div>`;
   }).join('');
   let secs = '';
+  const canAds = activeShop && activeShop.features && activeShop.features.ads !== false && S.showAds !== false;
+  const shown = cats().filter(c=>drugs.some(d=>d.category===c));
+  const groups = {};
+  (canAds ? S.ads||[] : []).forEach(a=>{ const c=shown.includes(a.after)?a.after:shown[Math.min(2,shown.length-1)]; (groups[c]=groups[c]||[]).push(a); });
+  const allowed = shown.filter(c=>groups[c]).slice(0, P.maxAds??3);
+  const adsAfter = c => allowed.includes(c) ? `<div class="hscroll ads">${groups[c].map(adHTML).join('')}</div>` : '';
   cats().forEach((c,i)=>{
     const items = drugs.filter(d=>d.category===c);
-    if(items.length && i<10) secs += `<div class="sec-head"><h3>${esc(c)}</h3><a onclick="openCat(${i})">See all ${chev}</a></div><div class="hscroll">${items.slice(0,8).map(pcard).join('')}</div>`;
+    if(items.length) secs += `<div class="sec-head"><h3>${esc(c)}</h3><a onclick="openCat(${i})">See all ${chev}</a></div><div class="hscroll">${items.slice(0,6).map(pcard).join('')}</div>`+adsAfter(c);
   });
-  const canAds = activeShop && activeShop.features && activeShop.features.ads !== false && S.showAds !== false;
-  const ads = (canAds && (S.ads||[]).length) ? `<div class="hscroll ads">${S.ads.map(a=>`<div class="ad">${a.video?`<video src="${safeUrl(a.url)}" muted loop autoplay playsinline controls></video>`:`<img src="${safeUrl(a.url)}" alt="">`}${a.title?`<b>${esc(a.title)}</b>`:''}</div>`).join('')}</div>` : '';
-  let cut=-1; for(let n=0;n<3;n++){ const k=secs.indexOf('<div class="sec-head">',cut+1); if(k<0){ cut=secs.length; break; } cut=k; }
-  secs = secs.slice(0,cut) + ads + secs.slice(cut);
-
   return `<div class="pb">
     
     <div class="homehead">
@@ -1991,7 +2035,7 @@ VIEWS.home = () => {
       const hKicker = defB ? defB.kicker : (bizOf(activeShop) || 'Featured Collection');
       return (hImg || hTitle) ? `<div class="hero" style="${hImg?`background-image:url('${esc(hImg)}')`:''}"><div><span class="hero-kicker">${esc(hKicker)}</span><h2>${esc(hTitle||S.storeName)}</h2><button class="sm" onclick="go('search')">Explore collection ${uiSvg.arrowRight}</button></div></div>` : '';
     })()}
-    ${all.length?`<div class="hscroll banners" style="margin-top:18px;">${all.join('')}</div>${all.length>1?`<div class="dots">${all.map((_,i)=>`<i class="${i?'':'on'}"></i>`).join('')}</div>`:''}`:''}
+    ${all.length?`<div style="position:relative;margin-top:18px"><div class="hscroll banners">${all.join('')}</div><button class="arrow" style="left:0" aria-label="Previous" onclick="slideBy(-1)">‹</button><button class="arrow" style="right:0" aria-label="Next" onclick="slideBy(1)">›</button></div>${all.length>1?`<div class="dots">${all.map((_,i)=>`<i class="${i?'':'on'}"></i>`).join('')}</div>`:''}`:''}
     ${catRow?`<div class="sec-head"><h3>Categories</h3><a onclick="go('categories')">See all ${chev}</a></div><div class="hscroll cats">${catRow}</div>`:''}
     ${deals.length?`<div class="sec-head"><h3>Today's Discount &amp; Deal Offers</h3><a onclick="go('list',{deals:1})">See all ${chev}</a></div><div class="hscroll">${deals.slice(0,10).map(pcard).join('')}</div>`:''}
     ${secs}
@@ -2575,7 +2619,7 @@ async function setOrderStatus(id, status){
     (o.items||[]).forEach(i=>{ const d=drugs.find(x=>x.id===i.drugId); if(d) d.stock+=i.qty; });
     o.stockDeducted=false;
   }
-  o.status=status;
+  o.status=status; fbStatus(id,status,o.ref);
   statusMap[id]={ status, ref:o.ref, updatedAt:Date.now() };
   saveShopLocal(); toast('Order marked '+status); render();
 }
@@ -2770,7 +2814,7 @@ function ownerCustomizeHTML(shop){
 
         <div class="divider"></div>
         <b style="font-size:15px;">Mid-page Adverts ${!canAds?'<span class="status warn">Pro Plan</span>':''}</b>
-        ${canAds?`<input id="sAdTitle" placeholder="Caption (optional)">
+        ${canAds?`<label>Show after category</label><select id="sAdAfter">${cats().map(c=>`<option>${esc(c)}</option>`).join('')}</select><p class="small">For video or live, paste a YouTube or .mp4 link.</p><input id="sAdTitle" placeholder="Caption (optional)">
           <input type="file" accept="image/*,video/*" onchange="addAd(this.files[0])">
           <div style="display:flex;gap:8px;margin-top:8px;"><input id="sAdUrl" placeholder="Or paste https:// image/video URL" style="margin:0;"><button class="soft sm" onclick="addAd()">Add</button></div>
           <div style="margin-top:8px;">${(S.ads||[]).map((a,i)=>`<div class="row" style="margin-top:6px;"><span class="small">${a.video?'Video':'Image'} ${i+1}: ${esc(a.title||a.url.slice(0,28))}</span><button class="danger xs" onclick="removeAd(${i})">Remove</button></div>`).join('')}</div>`
@@ -2815,7 +2859,7 @@ async function addAd(f){
     let url, video=false;
     if(f){ video=f.type.startsWith('video'); url = assetsCap ? (await assetsCap.upload(f)).url : await shrink(f, 700, 0.7); }
     else{ url=$('sAdUrl').value.trim(); if(!/^https:\/\//.test(url)){ toast('Enter an https:// URL'); return; } video=/\.(mp4|webm)(\?|$)/i.test(url); }
-    await saveSettings({ ads:[...(S.ads||[]),{ url, video, title:$('sAdTitle').value.trim() }] }); render(); toast('Advert added');
+    await saveSettings({ ads:[...(S.ads||[]),{ url, video, title:$('sAdTitle').value.trim(), after:$('sAdAfter').value }] }); render(); toast('Advert added');
   }catch(e){ toast('Could not add advert'); }
 }
 async function removeAd(i){ await saveSettings({ ads:S.ads.filter((_,j)=>j!==i) }); render(); }
@@ -3456,7 +3500,7 @@ async function createMyStore(){
 function openMyStore(id){
   const a=myAccount(), sh=shops.find(x=>x.id===id); if(!a || !sh || sh.accountEmail!==a.email) return;
   loadShopContext(sh); persistOwnerSession({ shopId:sh.id, slug:sh.slug, passHash:sh.passHash, impersonating:false }, true);
-  ownerTab='overview'; go('owner'); fbPullOrders();
+  ownerTab='overview'; try{ Notification.requestPermission(); }catch(e){} go('owner'); fbPullOrders();
 }
 function pickImage(e, kind){
   const f=e.target.files[0]; if(!f) return;
@@ -3949,6 +3993,7 @@ function saSettingsHTML(){
         <div class="hint">Store this safely. Super Admin controls every shop on this platform.</div>
       </div>
       <div class="panel-card">
+        <label>Max advert sections per shop</label><input type="number" min="0" max="10" value="${P.maxAds??3}" onchange="P.maxAds=Math.max(0,+this.value||0);savePlatform()">
         <b style="font-size:16px;">Firebase Cloud</b>
         <label>Admin email</label><input id="fbEmail" type="email"><label>Admin password</label><input id="fbPass" type="password">
         <div class="row-wrap" style="margin:10px 0 20px;"><button class="sm" onclick="fbSignIn()">Sign in</button><button class="soft sm" onclick="fbPublish()">Publish catalog</button><button class="ghost sm" onclick="fbPullOrders()">Get orders</button></div>
