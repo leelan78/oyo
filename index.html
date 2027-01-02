@@ -961,7 +961,6 @@ const DEFAULT_PLANS = [
   { id:'pro',        name:'Pro',        fee:250, cycle:'monthly', maxProducts:200,  customTheme:true, ads:true,  promos:true,  onlinePay:true  },
   { id:'enterprise', name:'Enterprise', fee:450, cycle:'monthly', maxProducts:1000, customTheme:true, ads:true,  promos:true,  onlinePay:true  }
 ];
-// Default Super Admin passcode: superadmin2026 (SHA-256 of "gakmed-platform:superadmin2026")
 // Computed at runtime via fallback check if crypto.subtle unavailable.
 const DEFAULT_PLATFORM = {
   platformName:'OYO',
@@ -1448,7 +1447,7 @@ function setShopOrders(shopId, list){
 async function seedIfEmpty(){
   const now = Date.now();
   const day = 86400000;
-  if(!P.superPassHash) P.superPassHash = await hashSuper('superadmin2026');
+  if(!P.superPassHash) P.superPassHash = await hashSuper(genPasscode()+uid());
   if(!Array.isArray(P.plans) || !P.plans.length) P.plans = JSON.parse(JSON.stringify(DEFAULT_PLANS));
   if(shops.length) return;
 
@@ -1460,7 +1459,7 @@ async function seedIfEmpty(){
       id:gkId, slug:'gakmed', name:'GAKMED Pharmacy', status:'active', isFlagship:true,
       createdAt:now-45*day, updatedAt:now-2*day,
       ownerName:'Platform Owner', ownerEmail:'owner@gakmed.gh', ownerPhone:'0244 000 000', ownerUsername:'gakmed-admin',
-      passHash:await hashOwner('gakmed','gakmed2026'),
+      passHash:await hashOwner('gakmed',genPasscode()+uid()),
       planId:'enterprise', billingCycle:'yearly', fee:0,
       nextDueDate:now+320*day, lastPaidAt:now-45*day,
       lockedReason:'', allowPreviewWhileLocked:false,
@@ -1471,7 +1470,7 @@ async function seedIfEmpty(){
       id:kcId, slug:'korlecare', name:'KorleCare Wellness', status:'active', isFlagship:false,
       createdAt:now-26*day, updatedAt:now-1*day,
       ownerName:'Dr. Ama Mensah', ownerEmail:'ama@korlecare.gh', ownerPhone:'0244 512 890', ownerUsername:'dr.ama',
-      passHash:await hashOwner('korlecare','korle2026'),
+      passHash:await hashOwner('korlecare',genPasscode()+uid()),
       planId:'pro', billingCycle:'monthly', fee:250,
       nextDueDate:now+4*day, lastPaidAt:now-26*day,
       lockedReason:'', allowPreviewWhileLocked:false,
@@ -1482,7 +1481,7 @@ async function seedIfEmpty(){
       id:amId, slug:'adabrakamed', name:'Adabraka Meds', status:'pending_payment', isFlagship:false,
       createdAt:now-2*day, updatedAt:now-3600000,
       ownerName:'Kwame Boateng', ownerEmail:'kwame@adabrakamed.gh', ownerPhone:'0553 190 442', ownerUsername:'kboateng',
-      passHash:await hashOwner('adabrakamed','adabraka2026'),
+      passHash:await hashOwner('adabrakamed',genPasscode()+uid()),
       planId:'starter', billingCycle:'monthly', fee:150,
       nextDueDate:now-1*day, lastPaidAt:null,
       lockedReason:'Awaiting initial ₵150.00 Starter plan payment confirmation to unlock your storefront.',
@@ -1607,7 +1606,7 @@ async function fbPull(){
   if(pub.exists) P={ ...P, ...pub.data(), accounts:P.accounts, superPassHash:P.superPassHash };
   let state=null;
   if(fbAdmin()){ const d=await fdb.collection('admin').doc('state').get(); if(d.exists) state=d.data(); }
-  if(state){ payments=state.payments||[]; auditLog=state.audit||[]; lsSet(PK.payments,JSON.stringify(payments)); lsSet(PK.audit,JSON.stringify(auditLog)); }
+  if(state){ lsSet('oyo_cleared',JSON.stringify(state.cleared||[])); payments=state.payments||[]; auditLog=state.audit||[]; lsSet(PK.payments,JSON.stringify(payments)); lsSet(PK.audit,JSON.stringify(auditLog)); }
   const snap=await fdb.collection('catalog').get();
   fbKnown=new Set(snap.docs.map(d=>d.id));
   if(!snap.empty){
@@ -1632,7 +1631,7 @@ async function fbSync(){
     for(const id of [...fbKnown]) if(!keep.some(x=>x.id===id)){ await col.doc(id).delete(); fbKnown.delete(id); }
     const {accounts,superPassHash,...pub}=P;
     await fdb.collection('public').doc('platform').set(JSON.parse(JSON.stringify(pub)));
-    await fdb.collection('admin').doc('state').set(JSON.parse(JSON.stringify({ shops:shops.map(({passHash,...x})=>x), payments, audit:auditLog.slice(0,200) })));
+    await fdb.collection('admin').doc('state').set(JSON.parse(JSON.stringify({ cleared:jget('oyo_cleared',[]), shops:shops.map(({passHash,...x})=>x), payments, audit:auditLog.slice(0,200) })));
   }catch(e){ console.error(e); toast('Not saved online. Check your rules.'); }
 }
 const fbSyncSoon=()=>{ if(!fbReady||!fbAdmin()) return; clearTimeout(fbTimer); fbTimer=setTimeout(fbSync,800); };
@@ -1738,7 +1737,7 @@ async function initApp(){
     } else { ssDel(PK.ownerSess); lsDel(PK.ownerSess); }
   }
 
-  defPass = P.superPassHash === await hashSuper('superadmin2026');
+  defPass = false;
   if(fdb){ superAuthed=fbAdmin(); if(superAuthed) await fbPullOrders(); }
   route();
 }
@@ -2306,7 +2305,7 @@ VIEWS.account = () => {
     <div class="card" style="margin-top:20px;"><b>My details</b><div class="hint">Saved for ${esc(S.storeName)} on this device.</div>
       <label>Full name</label><input id="aName" value="${esc(profile.name||'')}"><label>Phone number</label><input id="aPhone" value="${esc(profile.phone||'')}" inputmode="tel"><label>Delivery address</label><textarea id="aAddr" rows="2">${esc(profile.address||'')}</textarea>
       <button class="block" style="margin-top:16px;" onclick="saveProfile()">Save details</button></div>
-    <div class="sec-head" style="margin-top:8px;"><h3>My orders</h3></div>
+    <div class="sec-head" style="margin-top:8px;"><h3>My orders</h3>${myOrders.length?'<button class="ghost xs" onclick="clearHistory()">Clear history</button>':''}</div>
     ${myOrders.length?myOrders.map(o=>{ const s=getStatus(o.id); return `<div class="card"><div class="row"><b>${esc(o.ref)}</b><span class="status ${esc(s)}">${esc(s)}</span></div><div class="small" style="margin-top:6px;">${esc(o.items)}</div><div class="small">${money(o.total)}</div>${timeline(o)}</div>`; }).join(''):'<div class="pad small">No orders yet.</div>'}
     ${fl.length?`<div class="sec-head"><h3>Saved items</h3></div>${fl.map(lcard).join('')}`:''}
     <div class="sec-head"><h3>Help &amp; Portals</h3></div>
@@ -3234,9 +3233,9 @@ VIEWS.landing = () => {
     <main>
       <section class="oyo-hero-wrap">
         <div class="oyo-hero-copy">
-          <div class="oyo-eyebrow"><span class="oyo-eyebrow-line"></span>Independent Retail Platform</div>
-          <h1>Launch a store<br>people <em>remember.</em></h1>
-          <p class="oyo-hero-lead">Build a distinctive online shop with your own brand, custom theme, and instant Mobile Money orders. Try it free for 3 days — then from ${fee} a month.</p>
+          <div class="oyo-eyebrow"><span class="oyo-eyebrow-line"></span>${ht('badge')}</div>
+          <h1>${ht('title')}<br><em>${ht('accent')}</em></h1>
+          <p class="oyo-hero-lead">${ht('lead').replace('{fee}',fee)}</p>
 
           <div class="oyo-hero-visual">
             <div class="slideshow">${[['heroStudio','Your brand, front and centre'],['bannerGakmed','Pharmacy storefront'],['bannerKorlecare','Wellness storefront'],['showcase','Fashion and lifestyle']].map(([k,t],i)=>`<figure style="animation-delay:${i*4}s"><img src="${OYO_MEDIA[k]}" alt="${t}"><figcaption>${t}</figcaption></figure>`).join('')}</div>
@@ -3253,7 +3252,7 @@ VIEWS.landing = () => {
           <div class="oyo-auth-card">
             <div class="oyo-auth-head">
               <div>
-                <h2>${up ? 'Create your store' : 'Welcome back'}</h2>
+                <h2>${up ? 'Create your store' : 'Log in'}</h2>
                 <p>${up ? '3-day free trial · No card needed today' : 'Sign in to manage your storefronts'}</p>
               </div>
               ${OYO_MARK(34)}
@@ -3309,8 +3308,8 @@ VIEWS.landing = () => {
             </div>
             <div>
               <div class="oyo-eyebrow"><span class="oyo-eyebrow-line"></span>Designed for Merchants</div>
-              <h2 style="font-family:var(--font-head);font-size:clamp(30px,3.6vw,44px);line-height:1.08;letter-spacing:-.025em;margin:0 0 12px;font-weight:600;">Run every order with calm precision.</h2>
-              <p class="oyo-hero-lead" style="margin-bottom:0;">Whether you sell pharmacy essentials, skincare, fashion, or everyday groceries, OYO replaces messy DMs with a refined storefront built for mobile buyers.</p>
+              <h2 style="font-family:var(--font-head);font-size:clamp(30px,3.6vw,44px);line-height:1.08;letter-spacing:-.025em;margin:0 0 12px;font-weight:600;">${ht('workTitle')}</h2>
+              <p class="oyo-hero-lead" style="margin-bottom:0;">${ht('workText')}</p>
               <div class="oyo-feat-list">
                 <div class="oyo-feat-item">
                   <div class="oyo-feat-ic">${navSvg.palette}</div>
@@ -3333,8 +3332,8 @@ VIEWS.landing = () => {
       <section class="oyo-section" id="oyoShowcase">
         <div class="oyo-sec-head">
           <div class="oyo-eyebrow"><span class="oyo-eyebrow-line"></span>Curated Storefronts</div>
-          <h2>Explore how your shop could look.</h2>
-          <p>A look at the screens and settings you get.</p>
+          <h2>${ht('showTitle')}</h2>
+          <p>${ht('showText')}</p>
         </div>
         ${demoMedia()}<div class="mocks" ${(P.demoVideo||(P.demoShots||[]).length)?'style="display:none"':''}>${[
           ['Storefront',['≡ Your Logo','Hero banner','Deals · Categories','▢ ▢ Products']],
@@ -3349,8 +3348,8 @@ VIEWS.landing = () => {
         <div class="oyo-section">
           <div class="oyo-sec-head">
             <div class="oyo-eyebrow"><span class="oyo-eyebrow-line"></span>Simple Pricing</div>
-            <h2>Start free. Grow at your pace.</h2>
-            <p>Every plan begins with a 3-day free trial. Predictable monthly billing with no hidden transaction fees.</p>
+            <h2>${ht('priceTitle')}</h2>
+            <p>${ht('priceText')}</p>
           </div>
           <div class="oyo-plans-grid">
             ${plans.map((pl, idx)=>{
@@ -3390,7 +3389,7 @@ async function submitAccount(){
   const email=$('aEmail').value.trim().toLowerCase(), pass=$('aPass').value, name=authMode==='signup'?$('aName').value.trim():'';
   if(!/^\S+@\S+\.\S+$/.test(email) || pass.length<6 || (authMode==='signup' && !name)){ toast('Enter your name, a valid email and a 6+ character password'); return; }
   P.accounts = P.accounts||[];
-  const hash = await sha256('oyo:'+email+':'+pass);
+  const hash = await sha256(fauth ? uid()+genPasscode() : 'oyo:'+email+':'+pass); // never keep a password-derived hash when Firebase handles sign-in
   let a = P.accounts.find(x=>x.email===email);
   if(fauth){
     try{ await fauth[authMode==='signup'?'createUserWithEmailAndPassword':'signInWithEmailAndPassword'](email,pass); }
@@ -3418,7 +3417,7 @@ VIEWS.stores = () => {
       <div class="oyo-stores-hero">
         <div>
           <div class="oyo-eyebrow" style="margin-bottom:8px;"><span class="oyo-eyebrow-line"></span>Your Workspace</div>
-          <h1>Welcome back, ${firstName}</h1>
+          <h1>${shops.some(x=>x.accountEmail===a.email)?'Welcome back':'Welcome'}, ${firstName}</h1>
           <p>${mine.length ? `Managing ${mine.length} active ${mine.length===1?'storefront':'storefronts'}.` : 'Create your first storefront to start selling online.'}</p>
         </div>
         <label class="oyo-profile-pill" title="Change profile photo">
@@ -4137,18 +4136,52 @@ async function setupHelp(on){
   if(on && !await ask('Ask for someone to set up your store?')) return;
   await saveSettings({setupHelp:on?{at:Date.now()}:null}); toast(on?'Request sent':'Request cancelled'); render();
 }
+function saNotes(){
+  const n=[], gone=jget('oyo_cleared',[]);
+  shops.filter(x=>x.status!=='archived').forEach(x=>{
+    if(x.createdAt) n.push(['n:'+x.id, x.createdAt, 'New store: '+x.name]);
+    const h=getShopSettings(x.id).setupHelp;
+    if(h) n.push(['h:'+x.id+':'+h.at, h.at, 'Setup help requested: '+x.name+' · '+(x.ownerPhone||x.ownerEmail||'')]);
+  });
+  return n.filter(x=>!gone.includes(x[0])).sort((a,b)=>b[1]-a[1]);
+}
 const baseOverview=saOverviewHTML;
 saOverviewHTML=()=>{
-  const n=[];
-  shops.filter(x=>x.status!=='archived').forEach(x=>{
-    if(x.createdAt) n.push([x.createdAt,'New store: '+x.name]);
-    const h=getShopSettings(x.id).setupHelp;
-    if(h) n.push([h.at,'Setup help requested: '+x.name+' · '+(x.ownerPhone||x.ownerEmail||'')]);
-  });
-  n.sort((a,b)=>b[0]-a[0]);
-  let on=false; try{ on=Notification.permission==='granted'; }catch(e){}
-  return `<div class="panel-card" style="margin-bottom:14px;"><div class="row"><b>Notifications</b>${on?'':'<button class="sm" onclick="Notification.requestPermission().then(render)">Turn on alerts</button>'}</div>${n.slice(0,10).map(([t,m])=>`<div class="kv"><span>${esc(m)}</span><span class="small">${exact(t)}</span></div>`).join('')}</div>`+baseOverview();
+  const n=saNotes(); let on=false; try{ on=Notification.permission==='granted'; }catch(e){}
+  return `<div class="panel-card" style="margin-bottom:14px;"><div class="row"><b>Notifications</b><div class="row-wrap">${on?'':'<button class="sm" onclick="Notification.requestPermission().then(render)">Turn on alerts</button>'}${n.length?'<button class="ghost xs" onclick="clearItems(\'note\',true)">Clear all</button>':''}</div></div>${n.slice(0,10).map(([k,t,m])=>`<div class="kv"><span>${esc(m)}</span><span class="small">${exact(t)}</span></div>`).join('')||'<div class="small">No notifications.</div>'}</div>`+baseOverview();
 };
+async function clearItems(kind, all){
+  const ids=all ? (kind==='note'?saNotes().map(x=>x[0]):auditLog.map(x=>String(x.id))) : [...document.querySelectorAll('input[data-k='+kind+']:checked')].map(x=>x.value);
+  if(!ids.length) return toast('Nothing selected');
+  if(!await ask(all?'Clear all?':'Clear the selected items?')) return;
+  if(kind==='note') lsSet('oyo_cleared', JSON.stringify([...new Set([...jget('oyo_cleared',[]),...ids])]));
+  else auditLog=auditLog.filter(x=>!ids.includes(String(x.id)));
+  savePlatform(); toast('Cleared'); render();
+}
+function clearPanel(kind, title, rows){
+  return `<div class="panel-card" style="margin-top:16px;"><b>${title}</b>
+    <label style="display:flex;gap:8px;align-items:center;"><input type="checkbox" style="width:auto;margin:0;" onchange="document.querySelectorAll('input[data-k=${kind}]').forEach(c=>c.checked=this.checked)">Select all</label>
+    <div style="max-height:260px;overflow:auto;">${rows.map(([k,t,m])=>`<label style="display:flex;gap:8px;align-items:flex-start;"><input type="checkbox" data-k="${kind}" value="${esc(k)}" style="width:auto;margin:0;"><span>${esc(m)}<br><span class="small">${exact(t)}</span></span></label>`).join('')||'<div class="small">Nothing to clear.</div>'}</div>
+    <div class="row-wrap" style="margin-top:10px;"><button class="sm" onclick="clearItems('${kind}')">Clear selected</button><button class="danger" onclick="clearItems('${kind}',true)">Clear all</button></div></div>`;
+}
+// customer order history
+async function clearHistory(){
+  const done=myOrders.filter(o=>['fulfilled','cancelled'].includes(getStatus(o.id)));
+  if(!done.length) return toast('Only fulfilled or cancelled orders can be cleared');
+  if(!await ask('Clear your finished orders from this device?')) return;
+  myOrders=myOrders.filter(o=>!done.includes(o)); lsSet(sk(activeShop.id,'mine'), JSON.stringify(myOrders)); render();
+}
+// homepage text
+const HOME={"badge": "Independent Retail Platform", "workTitle": "Run every order with calm precision.", "showTitle": "Explore how your shop could look.", "showText": "A look at the screens and settings you get.", "priceTitle": "Start free. Grow at your pace.", "priceText": "Every plan begins with a 3-day free trial. Predictable monthly billing with no hidden transaction fees.", "title": "Launch a store", "accent": "people remember.", "lead": "Build a distinctive online shop with your own brand, custom theme, and instant Mobile Money orders. Try it free for 3 days — then from {fee} a month.", "workText": "Whether you sell pharmacy essentials, skincare, fashion, or everyday groceries, OYO replaces messy DMs with a refined storefront built for mobile buyers."};
+function ht(k){ return esc((P.home&&P.home[k])||HOME[k]); }
+function saveHome(){
+  P.home={}; Object.keys(HOME).forEach(k=>{ const v=$('hp_'+k).value.trim(); if(v && v!==HOME[k]) P.home[k]=v; });
+  savePlatform(); toast('Homepage saved'); render();
+}
+const HOME_LABELS={badge:'Top label',title:'Headline, line 1',accent:'Headline, line 2',lead:'Intro ({fee} shows the price)',workTitle:'Merchants heading',workText:'Merchants text',showTitle:'Showcase heading',showText:'Showcase text',priceTitle:'Pricing heading',priceText:'Pricing text'};
+function homePanel(){
+  return `<div class="panel-card" style="margin-top:16px;"><b>Edit homepage</b>${Object.keys(HOME_LABELS).map(k=>`<label>${HOME_LABELS[k]}</label><textarea id="hp_${k}" rows="2">${ht(k)}</textarea>`).join('')}<button class="block sm" style="margin-top:12px;" onclick="saveHome()">Save homepage</button></div>`;
+}
 function videoHTML(u){
   if(!/^https:\/\//i.test(u||'')) return '';
   const y=u.match(/(?:youtu\.be\/|[?&]v=|shorts\/|embed\/)([\w-]{11})/), v=u.match(/vimeo\.com\/(\d+)/);
@@ -4172,7 +4205,7 @@ async function addDemoShots(e){
 }
 function removeDemoShot(i){ P.demoShots.splice(i,1); savePlatform(); render(); }
 const baseSettings=saSettingsHTML;
-saSettingsHTML=()=>baseSettings()+`<div class="panel-card" style="margin-top:16px;"><b>Demo video and screenshots</b>
+saSettingsHTML=()=>baseSettings()+homePanel()+clearPanel('note','Clear notifications',saNotes())+clearPanel('log','Clear activity',auditLog.map(x=>[String(x.id),x.at,[x.action,x.target].join(' · ')]))+`<div class="panel-card" style="margin-top:16px;"><b>Demo video and screenshots</b>
   <label>Video link (YouTube, Vimeo or MP4)</label><input id="demoUrl" value="${esc(P.demoVideo||'')}" placeholder="https://"><button class="sm" style="margin-top:10px;" onclick="saveDemoVideo()">Save link</button>
   <label>Screenshots (up to 5)</label><input type="file" accept="image/*" multiple onchange="addDemoShots(event)">
   <div class="row-wrap" style="margin-top:10px;">${(P.demoShots||[]).map((x,i)=>`<div><img src="${esc(x)}" style="height:110px;display:block;"><button class="danger" onclick="removeDemoShot(${i})">Remove</button></div>`).join('')}</div></div>`;

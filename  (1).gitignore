@@ -1,0 +1,10 @@
+.env
+.env.*
+!.env.example
+*serviceAccount*.json
+*firebase-adminsdk*.json
+*.pem
+*.key
+node_modules/
+.firebase/
+.vercel/
