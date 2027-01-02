@@ -1597,6 +1597,7 @@ async function fbInit(){
     for(const m of ['app','auth','firestore']) await new Promise((ok,no)=>{ const e=document.createElement('script'); e.src=`https://www.gstatic.com/firebasejs/10.12.2/firebase-${m}-compat.js`; e.onload=ok; e.onerror=no; document.head.appendChild(e); });
     firebase.initializeApp(FB_CONFIG); fdb=firebase.firestore(); fauth=firebase.auth();
     await new Promise(ok=>{ const off=fauth.onAuthStateChanged(u=>{ off(); ok(u); }); });
+    if(fauth.currentUser && !fauth.currentUser.emailVerified && !fbAdmin()){ await fauth.signOut(); lsDel('gkmt_acct'); }
     await fbPull();
   }catch(e){ console.error(e); toast('Cloud unavailable — showing saved data'); }
 }
@@ -1608,12 +1609,15 @@ async function fbPull(){
   if(fbAdmin()){ const d=await fdb.collection('admin').doc('state').get(); if(d.exists) state=d.data(); }
   if(state){ lsSet('oyo_cleared',JSON.stringify(state.cleared||[])); payments=state.payments||[]; auditLog=state.audit||[]; lsSet(PK.payments,JSON.stringify(payments)); lsSet(PK.audit,JSON.stringify(auditLog)); }
   const snap=await fdb.collection('catalog').get();
+  const emails={}, me=fauth.currentUser;
+  if(me){ try{ const col=fdb.collection('owners'); (await (fbAdmin()?col:col.where('ownerEmail','==',me.email)).get()).forEach(d=>emails[d.id]=d.data().ownerEmail); }catch(e){ console.error(e); } }
   fbKnown=new Set(snap.docs.map(d=>d.id));
   if(!snap.empty){
     const full=(state&&state.shops)||[];
     const cloud=snap.docs.map(d=>{ const x=d.data(), old={ ...shops.find(y=>y.id===d.id), ...full.find(y=>y.id===d.id) };
       lsSet(sk(d.id,'settings'), JSON.stringify(x.settings)); lsSet(sk(d.id,'drugs'), JSON.stringify(x.drugs));
-      return { ...old, ...x.shop, accountEmail:x.ownerEmail, ownerEmail:x.ownerEmail, passHash:old.passHash||'cloud' }; });
+      const mail=emails[d.id]||x.ownerEmail||old.accountEmail||'';
+      return { ...old, ...x.shop, accountEmail:mail, ownerEmail:mail, passHash:old.passHash||'cloud' }; });
     shops=cloud.concat(full.filter(y=>y.status==='archived' && !fbKnown.has(y.id)));
     lsSet(PK.shops, JSON.stringify(shops));
   }
@@ -1627,10 +1631,13 @@ async function fbSync(){
     const col=fdb.collection('catalog'), keep=shops.filter(x=>x.status!=='archived');
     for(const x of keep){
       if(fbKnown.has(x.id)) await col.doc(x.id).update({ shop:fbShop(x) }); else { await fbSave(x.id); fbKnown.add(x.id); }
+      const mail=String(x.accountEmail||x.ownerEmail||'').toLowerCase();
+      if(mail){ await fdb.collection('owners').doc(x.id).set({ownerEmail:mail}); await col.doc(x.id).update({ownerEmail:firebase.firestore.FieldValue.delete()}); }
     }
-    for(const id of [...fbKnown]) if(!keep.some(x=>x.id===id)){ await col.doc(id).delete(); fbKnown.delete(id); }
+    for(const id of [...fbKnown]) if(!keep.some(x=>x.id===id)){ await col.doc(id).delete(); await fdb.collection('owners').doc(id).delete(); fbKnown.delete(id); }
     const {accounts,superPassHash,...pub}=P;
     await fdb.collection('public').doc('platform').set(JSON.parse(JSON.stringify(pub)));
+    await fdb.collection('public').doc('plans').set(JSON.parse(JSON.stringify(Object.fromEntries(P.plans.map(p=>[p.id,{fee:p.fee,cycle:p.cycle,features:{maxProducts:p.maxProducts,customTheme:p.customTheme,ads:p.ads,promos:p.promos,onlinePay:p.onlinePay}}])))));
     await fdb.collection('admin').doc('state').set(JSON.parse(JSON.stringify({ cleared:jget('oyo_cleared',[]), shops:shops.map(({passHash,...x})=>x), payments, audit:auditLog.slice(0,200) })));
   }catch(e){ console.error(e); toast('Not saved online. Check your rules.'); }
 }
@@ -1660,7 +1667,10 @@ async function fbSave(id){
   let shop=fbShop(sh);
   if(old.exists && !fbAdmin()) shop={ ...old.data().shop, name:sh.name, bizType:bizOf(sh) };
   const ownerEmail=String(sh.accountEmail||sh.ownerEmail||'').toLowerCase();
-  await ref.set({ shop, ownerEmail, settings:getShopSettings(id), drugs:getShopDrugs(id) });
+  const batch=fdb.batch();
+  if(!old.exists) batch.set(fdb.collection('owners').doc(id), {ownerEmail});
+  batch.set(ref, { shop, settings:getShopSettings(id), drugs:getShopDrugs(id) });
+  await batch.commit();
 }
 async function fbPublish(){
   if(!fbAdmin()) return toast('Sign in as the admin first');
@@ -3288,6 +3298,7 @@ VIEWS.landing = () => {
               </div>
             </div>
 
+            ${up?'':'<button class="ghost xs" onclick="resetPassword()">Forgot password?</button>'}
             <button class="oyo-submit" onclick="submitAccount()">${up ? 'Start 3-day free trial' : 'Log in to workspace'} ${uiSvg.arrowRight}</button>
 
             <div class="oyo-auth-divider">or continue with</div>
@@ -3385,6 +3396,12 @@ VIEWS.landing = () => {
     </footer>
   </div>`;
 };
+async function resetPassword(){
+  const email=$('aEmail').value.trim();
+  if(!fauth||!email) return toast('Enter your email first');
+  try{ await fauth.sendPasswordResetEmail(email); }catch(e){ console.error(e); }
+  toast('If that account exists, a reset link has been sent');
+}
 async function submitAccount(){
   const email=$('aEmail').value.trim().toLowerCase(), pass=$('aPass').value, name=authMode==='signup'?$('aName').value.trim():'';
   if(!/^\S+@\S+\.\S+$/.test(email) || pass.length<6 || (authMode==='signup' && !name)){ toast('Enter your name, a valid email and a 6+ character password'); return; }
@@ -3393,9 +3410,14 @@ async function submitAccount(){
   let a = P.accounts.find(x=>x.email===email);
   if(fauth){
     try{ await fauth[authMode==='signup'?'createUserWithEmailAndPassword':'signInWithEmailAndPassword'](email,pass); }
-    catch(e){ toast(authMode==='signup'?'Could not sign up. That email may be taken.':'Wrong email or password'); return; }
+    catch(e){ toast(authMode==='signup'?'Could not sign up. If this email is yours, use Forgot password.':'Wrong email or password'); return; }
+    const u=fauth.currentUser;
+    if(!u.emailVerified && !fbAdmin()){
+      try{ await u.sendEmailVerification(); toast('Check your email, open the link, then log in'); }catch(e){ toast('Please verify your email. Try again shortly.'); }
+      await fauth.signOut(); authMode='login'; render(); return;
+    }
     if(!a){ a={email,name:name||email.split('@')[0],hash,photo:''}; P.accounts.push(a); } else a.hash=hash;
-    savePlatform(); lsSet('gkmt_acct', email); go('stores'); return;
+    savePlatform(); lsSet('gkmt_acct', email); try{ await fbPull(); }catch(e){ console.error(e); } go('stores'); return;
   }
   if(authMode==='signup'){ if(a){ toast('That email already has an account. Log in.'); return; } P.accounts.push({email,name,hash,photo:''}); savePlatform(); }
   else if(!a || a.hash!==hash){ toast('Wrong email or password'); return; }
