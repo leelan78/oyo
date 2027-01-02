@@ -1636,13 +1636,14 @@ async function fbSync(){
   }catch(e){ console.error(e); toast('Not saved online. Check your rules.'); }
 }
 const fbSyncSoon=()=>{ if(!fbReady||!fbAdmin()) return; clearTimeout(fbTimer); fbTimer=setTimeout(fbSync,800); };
-const fbShop=x=>JSON.parse(JSON.stringify(Object.fromEntries(['id','slug','name','status','bizType','features','lockedReason','allowPreviewWhileLocked','plan','planId','fee','trial','nextDueDate','lastPaidAt','createdAt'].map(k=>[k,x[k]]))));
+const fbShop=x=>JSON.parse(JSON.stringify(Object.fromEntries(['id','slug','name','status','bizType','features','lockedReason','allowPreviewWhileLocked','plan','planId','billingCycle','fee','trial','nextDueDate','lastPaidAt','createdAt'].map(k=>[k,x[k]]))));
 function fbSendOrder(o){
   if(!fdb) return;
   fdb.collection('orders').doc(o.id).set({ ...o, shopId:activeShop.id })
     .catch(()=>toast('Order not sent online. Please send it on WhatsApp.'));
 }
 async function fbSignIn(){
+  askNotify();
   if(!fauth) return toast('Cloud is not connected. Reload and try again.');
   try{
     await fauth.signInWithEmailAndPassword($('fbEmail').value.trim(), $('fbPass').value);
@@ -1683,7 +1684,7 @@ const typing=()=>/INPUT|TEXTAREA|SELECT/.test(document.activeElement&&document.a
 function alertUser(msg){
   toast(msg);
   try{ navigator.vibrate&&navigator.vibrate(300); const c=new AudioContext(), o=c.createOscillator(); o.connect(c.destination); o.start(); o.stop(c.currentTime+.25); }catch(e){}
-  try{ if(Notification.permission==='granted') new Notification('OYO',{body:msg}); }catch(e){}
+  notify(msg);
 }
 function fbWatch(){
   if(!fdb) return;
@@ -1702,13 +1703,16 @@ function fbWatch(){
     statusMap[oid]={ ...old, ...x }; lsSet(sk(id,'status'), JSON.stringify(statusMap)); alertUser('Your order '+(old.ref||'')+' is '+x.status); redraw();
   },quiet)));
   if(fbAdmin()&&fbReady) fbSubs.push(fdb.collection('catalog').onSnapshot(async snap=>{
+    snap.docs.forEach(d=>{ if(!fbKnown.has(d.id)) return; const h=d.data().settings?.setupHelp||null, st=getShopSettings(d.id);
+      if((h&&h.at)===(st.setupHelp&&st.setupHelp.at)) return;
+      lsSet(sk(d.id,'settings'), JSON.stringify({ ...st, setupHelp:h })); if(h) alertUser('Setup help requested: '+d.data().shop.name); redraw(); });
     const fresh=snap.docs.filter(d=>!fbKnown.has(d.id)); if(!fresh.length) return;
     const names=fresh.map(d=>d.data().shop.name).join(', '); await fbPull(); alertUser('New store launched: '+names); redraw();
   },quiet));
 }
 function fbStatus(oid,status,ref){
   if(!fdb||!fauth.currentUser) return;
-  fdb.collection('status').doc(oid).set({status,ref,updatedAt:Date.now()}).then(()=>fdb.collection('orders').doc(oid).update({status})).catch(()=>toast('Status not sent to customer'));
+  const at=Date.now(); fdb.collection('status').doc(oid).set({status,ref,updatedAt:at,times:{[status]:at}},{merge:true}).then(()=>fdb.collection('orders').doc(oid).update({status,['times.'+status]:at})).catch(()=>toast('Status not sent to customer'));
 }
 
 // ================= INIT =================
@@ -2257,7 +2261,7 @@ function placeOrder(){
   myOrders.unshift({ id, ref:order.ref, total:order.total, createdAt:order.createdAt, items:items.map(i=>i.qty+'× '+i.name).join(', '), payment:order.payment });
   lsSet(sk(activeShop.id,'mine'), JSON.stringify(myOrders));
   profile={ name, phone, address:addr }; lsSet(sk(activeShop.id,'profile'), JSON.stringify(profile));
-  fbSendOrder(order);
+  fbSendOrder(order); askNotify();
   lastOrder=order; cart={}; promo=null; saveCart(); window._loc=null;
   nav=[{v:'home'},{v:'confirm'}]; render();
 }
@@ -2281,18 +2285,18 @@ VIEWS.pharmacies = () => {
     <div class="row-wrap" style="margin-top:14px;">${x.a?`<a class="btn brand sm" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(x.a)}">Directions</a>`:''}${x.p?`<a class="btn ghost sm" href="tel:${esc(x.p)}">Call</a>`:''}${S.whatsapp?`<a class="btn sm" target="_blank" rel="noopener" href="https://wa.me/${waNumber(S.whatsapp)}">WhatsApp</a>`:''}</div></div>`).join('')}
     <div class="pad small"></div></div>`;
 };
-function getStatus(id){ const o=orders.find(x=>x.id===id); return o ? (o.status||'pending') : ((statusMap[id]&&statusMap[id].status)||'pending'); }
+function getStatus(id){ const m=statusMap[id]; if(m&&m.status&&m.status!=='pending') return m.status; const o=orders.find(x=>x.id===id); return o ? (o.status||'pending') : ((statusMap[id]&&statusMap[id].status)||'pending'); }
 function backInStock(){ return Object.keys(reminders).map(id=>drugs.find(d=>d.id===id)).filter(d=>d&&d.stock>0); }
 function updateAlertBadge(){
   if(!document.querySelector('[data-v=alerts]')) return;
   const n = myOrders.filter(o=>seen[o.id]!==getStatus(o.id)).length + backInStock().length;
   const b=$('alertBadge'); if(b) b.textContent = (n && cur().v!=='alerts') ? n : '';
 }
-const STATUS_TXT={pending:['clock','Order received','Waiting for the shop to confirm your order.'],confirmed:['check','Order confirmed','The shop has confirmed and is preparing your order.'],'out for delivery':['truck','Out for delivery','Your order is on its way to you.'],fulfilled:['box','Order delivered','Your order has been delivered. Thank you!'],cancelled:['alert','Order cancelled','This order was cancelled.']};
+const STATUS_TXT={pending:['clock','Order received','Waiting for the shop to confirm your order.'],confirmed:['check','Order confirmed','The shop has confirmed and is preparing your order.'],'out for delivery':['truck','Out for delivery','Your order is on its way to you.'],fulfilled:['box','Order fulfilled','Your order has been fulfilled. Thank you!'],cancelled:['alert','Order cancelled','This order was cancelled.']};
 VIEWS.alerts = () => {
   const prev=seen;
   const bis=backInStock().map(d=>`<div class="notif new" style="cursor:pointer;" onclick="delete reminders['${esc(d.id)}'];lsSet(sk(activeShop.id,'rem'),JSON.stringify(reminders));go('product',{id:'${esc(d.id)}'})"><div class="ic"><i data-ic="bell" data-s="22"></i></div><div><div style="font-weight:700;">Back in stock</div><div class="small">${esc(d.name)} is available again · ${money(d.price)}</div></div></div>`).join('');
-  const body=bis+(myOrders.length?myOrders.map(o=>{ const s=getStatus(o.id), t=STATUS_TXT[s]||STATUS_TXT.pending; return `<div class="notif ${prev[o.id]!==s?'new':''}"><div class="ic"><i data-ic="${t[0]}" data-s="22"></i></div><div style="flex:1;"><div style="font-weight:700;">${t[1]} · ${esc(o.ref)}</div><div class="small">${t[2]}</div><div class="small">${esc(o.items)} · ${money(o.total)}</div><div class="small">${fmtDateTime(o.createdAt)}</div></div></div>`; }).join(''):'');
+  const body=bis+(myOrders.length?myOrders.map(o=>{ const s=getStatus(o.id), t=STATUS_TXT[s]||STATUS_TXT.pending; return `<div class="notif ${prev[o.id]!==s?'new':''}"><div class="ic"><i data-ic="${t[0]}" data-s="22"></i></div><div style="flex:1;"><div style="font-weight:700;">${t[1]} · ${esc(o.ref)}</div><div class="small">${t[2]}</div><div class="small">${esc(o.items)} · ${money(o.total)}</div>${timeline(o)}</div></div>`; }).join(''):'');
   return `<div class="topbar"><h2>Notifications</h2></div><div class="pb">${body||'<div class="empty"><div class="circle"><i data-ic="bell" data-s="56"></i></div><h4>No notifications yet</h4>Order updates and restock alerts appear here.</div>'}</div>`;
 };
 VIEWS.account = () => {
@@ -2303,7 +2307,7 @@ VIEWS.account = () => {
       <label>Full name</label><input id="aName" value="${esc(profile.name||'')}"><label>Phone number</label><input id="aPhone" value="${esc(profile.phone||'')}" inputmode="tel"><label>Delivery address</label><textarea id="aAddr" rows="2">${esc(profile.address||'')}</textarea>
       <button class="block" style="margin-top:16px;" onclick="saveProfile()">Save details</button></div>
     <div class="sec-head" style="margin-top:8px;"><h3>My orders</h3></div>
-    ${myOrders.length?myOrders.map(o=>{ const s=getStatus(o.id); return `<div class="card"><div class="row"><b>${esc(o.ref)}</b><span class="status ${esc(s)}">${esc(s)}</span></div><div class="small" style="margin-top:6px;">${esc(o.items)}</div><div class="small">${money(o.total)} · ${fmtDate(o.createdAt)}</div></div>`; }).join(''):'<div class="pad small">No orders yet.</div>'}
+    ${myOrders.length?myOrders.map(o=>{ const s=getStatus(o.id); return `<div class="card"><div class="row"><b>${esc(o.ref)}</b><span class="status ${esc(s)}">${esc(s)}</span></div><div class="small" style="margin-top:6px;">${esc(o.items)}</div><div class="small">${money(o.total)}</div>${timeline(o)}</div>`; }).join(''):'<div class="pad small">No orders yet.</div>'}
     ${fl.length?`<div class="sec-head"><h3>Saved items</h3></div>${fl.map(lcard).join('')}`:''}
     <div class="sec-head"><h3>Help &amp; Portals</h3></div>
     ${S.phone?`<a class="menu" style="text-decoration:none;color:inherit;" href="tel:${esc(S.phone)}">Call shop <span>${esc(S.phone)}</span></a>`:''}
@@ -2603,7 +2607,8 @@ function ownerOrdersHTML(){
           <div class="small" style="margin-top:4px;">Total <b>${money(o.total)}</b> (Subtotal ${money(o.subtotal)}, Delivery ${money(o.deliveryFee||0)}) · ${esc(o.payment||'')}</div>
           ${o.rx?'<div class="small" style="color:var(--danger);font-weight:700;margin-top:4px;">Prescription item — verify Rx before delivery.</div>':''}
           ${o.note?`<div class="small" style="margin-top:4px;">Note: ${esc(o.note)}</div>`:''}
-          <div class="row" style="margin-top:10px;"><span class="small">${fmtDateTime(o.createdAt)}</span><div class="row-wrap">${btns.join('')}</div></div>
+          ${timeline(o)}
+          <div class="row" style="margin-top:10px;"><span></span><div class="row-wrap">${btns.join('')}</div></div>
         </div>`;
       }).join(''):'<div class="small" style="padding:26px 0;text-align:center;">No orders match this filter.</div>'}
     </div>`;
@@ -2620,7 +2625,8 @@ async function setOrderStatus(id, status){
     o.stockDeducted=false;
   }
   o.status=status; fbStatus(id,status,o.ref);
-  statusMap[id]={ status, ref:o.ref, updatedAt:Date.now() };
+  o.times={ ...o.times, [status]:Date.now() };
+  statusMap[id]={ status, ref:o.ref, updatedAt:Date.now(), times:o.times };
   saveShopLocal(); toast('Order marked '+status); render();
 }
 function exportShopOrders(){
@@ -2954,6 +2960,8 @@ function ownerBillingHTML(shop, plan, dLeft){
         <button class="block sm" style="margin-top:12px;" onclick="changeOwnerPass()">Update Passcode</button>
         <div class="hint">Keep this private. Only you and the platform admin can reset access.</div>
       </div>
+      <div class="panel-card" style="margin-bottom:16px;"><b style="font-size:16px;">Store setup help</b>
+        ${S.setupHelp?`<div class="small" style="margin:8px 0;">Requested ${exact(S.setupHelp.at)}. We will contact you.</div><button class="ghost sm" onclick="setupHelp(false)">Cancel request</button>`:`<button class="block sm" style="margin-top:10px;white-space:normal;" onclick="setupHelp(true)">Click here if you want a third party to set up your store for you</button>`}</div>
       <div class="panel-card">
         <b style="font-size:16px;">Payment History</b>
         ${myPays.length?myPays.map(p=>`<div class="kv"><div><b>${pMoney(p.amount)}</b><div class="small">${esc(p.method)} · ${esc(p.reference)} · ${fmtDate(p.createdAt)}</div></div><span class="status ${esc(p.status)}">${esc(p.status)}</span></div>`).join(''):'<div class="small" style="margin-top:8px;">No payments recorded yet.</div>'}
@@ -3195,11 +3203,7 @@ let prefBiz = '';
 const myAccount = () => (P.accounts||[]).find(a=>a.email===lsGet('gkmt_acct'));
 const avatar = (img, name, round=false) => `<span class="av${round?' round':''}">${safeUrl(img)?`<img src="${esc(safeUrl(img))}" alt="">`:esc(String(name||'?').slice(0,2).toUpperCase())}</span>`;
 function scrollOyo(id){ const el=document.getElementById(id); if(el) el.scrollIntoView({behavior:'smooth', block:'start'}); }
-function openDemoStore(slug){
-  const sh = shops.find(x=>x.slug===slug);
-  if(sh) switchToShop(slug, 'store');
-  else if(shops[0]) switchToShop(shops[0].slug, 'store');
-}
+function openDemoStore(){ scrollOyo('oyoShowcase'); }
 function chooseTemplate(biz){
   prefBiz = biz; authMode = 'signup';
   const card = document.getElementById('oyoAuthCard');
@@ -3332,7 +3336,7 @@ VIEWS.landing = () => {
           <h2>Explore how your shop could look.</h2>
           <p>A look at the screens and settings you get.</p>
         </div>
-        <div class="mocks">${[
+        ${demoMedia()}<div class="mocks" ${(P.demoVideo||(P.demoShots||[]).length)?'style="display:none"':''}>${[
           ['Storefront',['≡ Your Logo','Hero banner','Deals · Categories','▢ ▢ Products']],
           ['Products',['Search…','Filter · Sort','▢ Item · GH₵ 25','▢ Item · GH₵ 40']],
           ['Checkout',['Your cart','Delivery or pickup','MoMo · Bank · Cash','Place order']],
@@ -3363,7 +3367,7 @@ VIEWS.landing = () => {
                   <li>${uiSvg.check} ${pl.promos?'Promo codes &amp; discount offers':'Clean storefront checkout'}</li>
                   <li>${uiSvg.check} ${pl.ads?'Sponsored banners &amp; ad strips':'Mobile Money &amp; cash orders'}</li>
                 </ul>
-                <button class="${feat?'oyo-submit':'ghost block'}" style="border-radius:999px;margin-top:4px;" onclick="authMode='signup';render();setTimeout(()=>scrollOyo('oyoAuthCard'),60)">Start 3-day trial</button>
+                <button class="${feat?'oyo-submit':'ghost block'}" style="border-radius:999px;margin-top:4px;" onclick="lsSet('oyo_plan','${esc(pl.id)}');authMode='signup';render();setTimeout(()=>scrollOyo('oyoAuthCard'),60)">${pl.fee>0?'Start 3-day trial':'Start free'}</button>
               </div>`;
             }).join('')}
           </div>
@@ -3375,7 +3379,7 @@ VIEWS.landing = () => {
       <div class="oyo-footer-in">
         ${oyoBrandLockup('')}
         <div class="oyo-footer-links">
-          <a onclick="openDemoStore('gakmed')">Live Demo</a>
+          <a onclick="openDemoStore('gakmed')">Demo</a>
         </div>
         <span>© ${new Date().getFullYear()} ${esc(P.platformName)}. Built for independent commerce.</span>
       </div>
@@ -3480,6 +3484,7 @@ VIEWS.stores = () => {
               <select id="nsBiz">${bizOptions(prefBiz || 'Fashion & Clothing')}</select>
             </div>
           </div>
+          <div class="oyo-field"><label for="nsPlan">Plan</label><div class="oyo-input-wrap"><select id="nsPlan" onchange="lsSet('oyo_plan',this.value)">${P.plans.map(p=>`<option value="${esc(p.id)}" ${lsGet('oyo_plan')===p.id?'selected':''}>${esc(p.name)} · ${p.fee>0?pMoney(p.fee):'Free'}</option>`).join('')}</select></div></div>
           <button class="oyo-submit" onclick="createMyStore()">${uiSvg.plus} Create store ${uiSvg.arrowRight}</button>
         </aside>
       </div>
@@ -3489,13 +3494,13 @@ VIEWS.stores = () => {
 async function createMyStore(){
   const a=myAccount(), name=$('nsName').value.trim(), biz=$('nsBiz').value; if(!a || !name){ toast('Enter a store name'); return; }
   const base=slugify(name)||'store'; let slug=base, n=2; while(shops.some(x=>x.slug===slug)) slug=base+'-'+n++;
-  const plan=P.plans[0], id='shop_'+uid();
-  shops.unshift({ id, slug, name, status:'active', trial:true, bizType:biz, accountEmail:a.email, ownerName:a.name, ownerEmail:a.email, ownerPhone:'', ownerUsername:slug,
-    passHash:await hashOwner(slug, a.hash), planId:plan.id, billingCycle:plan.cycle, fee:plan.fee, nextDueDate:Date.now()+3*86400000, lastPaidAt:null, createdAt:Date.now(), updatedAt:Date.now(), lockedReason:'',
+  const plan=P.plans.find(x=>x.id===$('nsPlan').value)||P.plans[0], id='shop_'+uid(), paid=plan.fee>0;
+  shops.unshift({ id, slug, name, status:'active', trial:paid, bizType:biz, accountEmail:a.email, ownerName:a.name, ownerEmail:a.email, ownerPhone:'', ownerUsername:slug,
+    passHash:await hashOwner(slug, a.hash), planId:plan.id, billingCycle:plan.cycle, fee:plan.fee, nextDueDate:paid?Date.now()+3*86400000:null, lastPaidAt:null, createdAt:Date.now(), updatedAt:Date.now(), lockedReason:'',
     features:{ maxProducts:plan.maxProducts, customTheme:plan.customTheme, ads:plan.ads, promos:plan.promos, onlinePay:plan.onlinePay } });
   setShopSettings(id, { storeName:name, tagline:'Shop & Delivery', phone:'', whatsapp:'', brandColor:'#b8912f', categories:BIZ[biz], pharmacies:'' });
   setShopDrugs(id, []); setShopOrders(id, []);
-  logAudit(a.email, 'shop_created', name, 'Self sign-up, 3-day trial'); savePlatform(); openMyStore(id);
+  logAudit(a.email, 'shop_created', name, 'Self sign-up, '+plan.name+' plan'); savePlatform(); openMyStore(id);
 }
 function openMyStore(id){
   const a=myAccount(), sh=shops.find(x=>x.id===id); if(!a || !sh || sh.accountEmail!==a.email) return;
@@ -4111,6 +4116,66 @@ VIEWS.superadmin=()=>{
 };
 const localSignOut=superSignOut;
 superSignOut=()=>{ if(fauth) fauth.signOut(); fbReady=false; localSignOut(); };
+
+// ---------- timestamps, notifications, demo media, setup help ----------
+function exact(t){ return t?new Date(t).toLocaleString('en-GB',{dateStyle:'medium',timeStyle:'medium'}):''; }
+function timeline(o){
+  const own=orders.find(x=>x.id===o.id)||o, t={ ...own.times, ...(statusMap[o.id]||{}).times };
+  return [['Placed',o.createdAt],['Confirmed',t.confirmed],['Out for delivery',t['out for delivery']],['Fulfilled',t.fulfilled],['Cancelled',t.cancelled]]
+    .filter(x=>x[1]).map(([l,v])=>`<div class="small">${l}: <b>${exact(v)}</b></div>`).join('');
+}
+if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(()=>{});
+function askNotify(){ try{ if(Notification.permission==='default') Notification.requestPermission(); }catch(e){} }
+async function notify(body){
+  try{
+    if(Notification.permission!=='granted') return;
+    const reg=navigator.serviceWorker&&await navigator.serviceWorker.getRegistration();
+    if(reg) await reg.showNotification('OYO',{body, vibrate:[200,100,200]}); else new Notification('OYO',{body});
+  }catch(e){ console.error(e); }
+}
+async function setupHelp(on){
+  if(on && !await ask('Ask for someone to set up your store?')) return;
+  await saveSettings({setupHelp:on?{at:Date.now()}:null}); toast(on?'Request sent':'Request cancelled'); render();
+}
+const baseOverview=saOverviewHTML;
+saOverviewHTML=()=>{
+  const n=[];
+  shops.filter(x=>x.status!=='archived').forEach(x=>{
+    if(x.createdAt) n.push([x.createdAt,'New store: '+x.name]);
+    const h=getShopSettings(x.id).setupHelp;
+    if(h) n.push([h.at,'Setup help requested: '+x.name+' · '+(x.ownerPhone||x.ownerEmail||'')]);
+  });
+  n.sort((a,b)=>b[0]-a[0]);
+  let on=false; try{ on=Notification.permission==='granted'; }catch(e){}
+  return `<div class="panel-card" style="margin-bottom:14px;"><div class="row"><b>Notifications</b>${on?'':'<button class="sm" onclick="Notification.requestPermission().then(render)">Turn on alerts</button>'}</div>${n.slice(0,10).map(([t,m])=>`<div class="kv"><span>${esc(m)}</span><span class="small">${exact(t)}</span></div>`).join('')}</div>`+baseOverview();
+};
+function videoHTML(u){
+  if(!/^https:\/\//i.test(u||'')) return '';
+  const y=u.match(/(?:youtu\.be\/|[?&]v=|shorts\/|embed\/)([\w-]{11})/), v=u.match(/vimeo\.com\/(\d+)/);
+  const box='width:100%;aspect-ratio:16/9;border:0;border-radius:14px;';
+  if(y||v) return `<iframe style="${box}" allowfullscreen src="${y?'https://www.youtube.com/embed/'+y[1]:'https://player.vimeo.com/video/'+v[1]}"></iframe>`;
+  if(/\.(mp4|webm)(\?|$)/i.test(u)) return `<video style="${box}" controls playsinline src="${esc(u)}"></video>`;
+  return `<a class="btn" target="_blank" rel="noopener" href="${esc(u)}">Watch the demo video</a>`;
+}
+function demoMedia(){
+  return `<div style="margin-bottom:18px;">${videoHTML(P.demoVideo)}<div style="display:flex;gap:12px;overflow-x:auto;margin-top:14px;">${(P.demoShots||[]).map(x=>`<img src="${esc(x)}" alt="Store screenshot" style="height:360px;border-radius:14px;">`).join('')}</div></div>`;
+}
+function saveDemoVideo(){
+  const u=$('demoUrl').value.trim();
+  if(u && !/^https:\/\//i.test(u)) return toast('Paste a link that starts with https://');
+  P.demoVideo=u; savePlatform(); toast('Demo video saved'); render();
+}
+async function addDemoShots(e){
+  const list=[...(P.demoShots||[])];
+  for(const f of e.target.files){ if(list.length>=5){ toast('Maximum 5 screenshots'); break; } try{ list.push(await shrink(f,600,0.65)); }catch(x){ toast('Could not read that image'); } }
+  P.demoShots=list; savePlatform(); render();
+}
+function removeDemoShot(i){ P.demoShots.splice(i,1); savePlatform(); render(); }
+const baseSettings=saSettingsHTML;
+saSettingsHTML=()=>baseSettings()+`<div class="panel-card" style="margin-top:16px;"><b>Demo video and screenshots</b>
+  <label>Video link (YouTube, Vimeo or MP4)</label><input id="demoUrl" value="${esc(P.demoVideo||'')}" placeholder="https://"><button class="sm" style="margin-top:10px;" onclick="saveDemoVideo()">Save link</button>
+  <label>Screenshots (up to 5)</label><input type="file" accept="image/*" multiple onchange="addDemoShots(event)">
+  <div class="row-wrap" style="margin-top:10px;">${(P.demoShots||[]).map((x,i)=>`<div><img src="${esc(x)}" style="height:110px;display:block;"><button class="danger" onclick="removeDemoShot(${i})">Remove</button></div>`).join('')}</div></div>`;
 initApp();
 </script>
 </body>
